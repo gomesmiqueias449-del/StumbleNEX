@@ -323,28 +323,65 @@ def verify_photon_jwt(token):
 
 def legacy_user(row, device_id):
     created = row["created_at"]; nick = row["nick"] or "PastPlayer"
+    # Contrato real do APK 0.46 (global-metadata v27, typeDef User=11933):
+    # propriedades PascalCase com tipos fixos; PhotonJwt fica DENTRO do User.
+    # BackendBattlePass(11930): PassID/PassTokens/HasPurchased/FreePassRewards/
+    # PremiumPassRewards/SecondsToEnd. BackendBalance(11926): Amount/Name/
+    # SecondsPerUnit/MaxAmount/SecondsSince. Chaves camelCase antigas são
+    # mantidas como extras (a lib nativa as lê pelo token; Newtonsoft ignora
+    # extras no cliente Unity).
+    _photon_jwt = make_photon_jwt(_stumble_id(row["id"], device_id), device_id, nick)
+    _balances = [
+        {"Amount": 10000, "Name": "coins", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
+         "name": "coins", "amount": 10000, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
+        {"Amount": 0, "Name": "gems", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
+         "name": "gems", "amount": 0, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
+        {"Amount": 0, "Name": "remove_ads", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
+         "name": "remove_ads", "amount": 0, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
+    ]
+    _battle_pass = {
+        "PassID": 72, "PassTokens": 0, "HasPurchased": False,
+        "FreePassRewards": [], "PremiumPassRewards": [], "SecondsToEnd": 904064,
+        "freePassRewards": [], "premiumPassRewards": [], "passTokens": 0,
+        "hasPurchased": False, "passID": 72, "secondsToEnd": 904064,
+        "experience": 0, "slotsClaimed": [], "hasUsedDiscount": False, "xpBoosters": [],
+    }
+    _equipped = {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1",
+                 "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi",
+                 "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""}
     return {
+        # --- Campos PascalCase esperados pelo cliente 0.46 (modelo User) ---
+        "RewardHash": "", "Id": row["id"],
+        "StumbleId": _stumble_id(row["id"], device_id), "DeviceId": device_id,
+        "Username": nick, "Country": "BR", "Region": "EU",
+        "Token": _legacy_token(row["id"], device_id), "Version": "0.46", "VersionResult": "",
+        "Friends": [], "Skins": ["SKIN1", "SKIN2"], "SkinVariants": [], "Rewards": [],
+        "Balances": _balances, "Created": created, "LastLogin": created,
+        "SkillRating": 0, "Crowns": 0, "HiddenRating": 0, "Experience": 0,
+        "NewsVersion": 0, "AvailableNewsVersion": 0, "LatestNewsIdBackend": 0,
+        "Emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
+        "Animations": ["animation1"], "Footsteps": ["footsteps_smoke"],
+        "HasBattlePass": False, "PassTokens": 0, "FreePassRewards": [], "PremiumPassRewards": [],
+        "KidFriendlyMode": 0, "TermsOfServiceAccepted": True, "SegmentedFeaturesEnabled": [],
+        "BattlePass": _battle_pass, "SecondsSinceCreated": 0, "RewardID": "",
+        "PhotonJwt": _photon_jwt,
+        # --- Legado (lib nativa / builds antigas): mantido por compatibilidade ---
         "_id": hashlib.sha256(f"oid:{row['id']}".encode()).hexdigest()[:24],
         "id": row["id"], "deviceId": device_id,
         "stumbleId": _stumble_id(row["id"], device_id),
         "username": nick, "country": "BR", "region": "EU",
         "token": _legacy_token(row["id"], device_id),
-        "version": "0.99", "createdAt": created, "lastLogin": created,
+        "version": "0.46", "createdAt": created, "lastLogin": created,
         "newsVersion": 0, "skillRating": 0, "experience": 0, "crowns": 0,
         "hiddenRating": 0, "isBanned": False,
         "friends": [], "sentFriendRequests": [], "receivedFriendRequests": [],
-        "inventory": [{"userId": row["id"], "itemId": 803, "itemType": "DUPLICATE_BANK", "item": "CONFIG_VERSION", "amount": 3}],
         "skins": ["SKIN1", "SKIN2"],
         "emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
         "animations": ["animation1"], "footsteps": ["footsteps_smoke"],
         "hasBattlePass": False, "passTokens": 0, "freePassRewards": [], "premiumPassRewards": [],
-        "balances": [
-            {"name": "coins", "amount": 10000, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
-            {"name": "gems", "amount": 0, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
-            {"name": "remove_ads", "amount": 0, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
-        ],
-        "Rewards": [], "availableNewsVersion": 0, "latestNewsIdBackend": 0,
-        "battlePass": {"freePassRewards": [], "premiumPassRewards": [], "passTokens": 0, "hasPurchased": False, "passID": 72, "secondsToEnd": 904064, "experience": 0, "slotsClaimed": [], "hasUsedDiscount": False, "xpBoosters": []},
+        "balances": _balances,
+        "availableNewsVersion": 0, "latestNewsIdBackend": 0,
+        "battlePass": _battle_pass,
         "secondsSinceCreated": 0, "age": 0, "kidFriendlyMode": 0, "termsOfServiceVersion": 0,
         "xpRoad": {"userId": row["id"], "xpRoadId": 0, "lastClaimedLevel": 1, "isVeteran": True, "claimedRewardsIds": [], "hasBeenEnabled": True, "currentLevelCap": 70, "isOnboarding": False, "onboardingFeaturesUnlocked": []},
         "userFlags": {"hasUsedFreeNameChange": False, "hasCoinConversionPopupShown": False, "hasCoinConversionCompleted": False},
@@ -352,7 +389,7 @@ def legacy_user(row, device_id):
         "userProfile": {"userId": row["id"], "userName": nick, "country": "BR", "trophies": 0, "crowns": 0, "experience": 0, "hiddenRating": 0, "isOnline": True, "lastSeenDate": created, "skin": "SKIN1"},
         "featureFlags": [],
         "googleId": "", "facebookId": "", "appleId": "", "scopelyId": "", "steamTicket": "",
-        "equippedCosmetics": {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1", "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi", "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""},
+        "equippedCosmetics": _equipped,
     }
 
 @app.route("/", methods=["GET"])
@@ -383,7 +420,8 @@ def legacy_login():
         db().commit()
         row = db().execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
     user = legacy_user(row, device_id)
-    photon_jwt = make_photon_jwt(user["stumbleId"], device_id, user["username"])
+    # Mesmo token embutido no User (contrato 0.46) e no topo (lib nativa).
+    photon_jwt = user["PhotonJwt"]
     return jsonify({"User": user, "PhotonJwt": photon_jwt, "equippedCosmetics": user["equippedCosmetics"]})
 
 @app.route("/user/inventory/selection", methods=["POST"])
@@ -409,13 +447,14 @@ def legacy_inventory_selection():
     if row:
         user = legacy_user(row, (auth or {}).get("deviceId") or row["device_id"] or "")
         cosmetics = dict(user["equippedCosmetics"])
-        inventory = user["inventory"]
+        # O modelo User do APK 0.46 não tem campo inventory; o item
+        # CONFIG_VERSION/803 não existe no Shared.json. Lista vazia é segura.
+        inventory = []
     else:
         cosmetics = {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1",
                      "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi",
                      "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""}
-        inventory = [{"userId": 0, "itemId": 803, "itemType": "DUPLICATE_BANK",
-                      "item": "CONFIG_VERSION", "amount": 3}]
+        inventory = []
     incoming = (payload.get("equippedCosmetics") or payload.get("selection") or
                 payload.get("Selection") or nested.get("equippedCosmetics"))
     if isinstance(incoming, dict):
