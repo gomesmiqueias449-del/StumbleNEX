@@ -253,6 +253,7 @@ def legacy_user(row, device_id):
         "hasBattlePass": False, "passTokens": 0, "freePassRewards": [], "premiumPassRewards": [],
         "balances": [
             {"name": "coins", "amount": 10000, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
+            {"name": "gems", "amount": 0, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
             {"name": "remove_ads", "amount": 0, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
         ],
         "Rewards": [], "availableNewsVersion": 0, "latestNewsIdBackend": 0,
