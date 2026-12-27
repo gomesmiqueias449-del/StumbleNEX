@@ -271,6 +271,14 @@ def legacy_user(row, device_id):
 def root_status():
     return jsonify({"status": "ONLINE", "message": "sgpast worked!", "version": "1.0.0", "timestamp": now_iso()})
 
+# A lib (libgztxx7.so) faz GET /hash na backend de login e compara o corpo
+# (trim) com o hash fixo embutido nela. Sem isso ela mostra "Version mismatch".
+LIB_HASH = "75f356526812f36a91905f352cf7b4a0ce8b6943ae6087651e634c3eb835a02f"
+
+@app.route("/hash", methods=["GET"])
+def lib_hash():
+    return Response(LIB_HASH, mimetype="text/plain")
+
 @app.route("/user/login", methods=["POST"])
 def legacy_login():
     d = request.get_json(silent=True) or {}
