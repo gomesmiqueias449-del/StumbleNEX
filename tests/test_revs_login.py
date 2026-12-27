@@ -73,6 +73,9 @@ class RevsLoginTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertEqual(payload["BackendUrl"], "https://stumble-past-login.onrender.com")
+        photon = payload["PhotonSettings"]
+        self.assertEqual(photon["DefaultPhotonRegionsConfiguration"]["DefaultRegion"], "ASIA")
+        self.assertIn("ASIA", [region["RegionCode"] for region in photon["PhotonRegions"]])
 
     def test_battle_pass_progress_persists_without_granting_purchase(self):
         device_id = f"revs-bp-{secrets.token_hex(8)}"
