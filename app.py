@@ -144,7 +144,16 @@ def auth_response(row, device_id, is_new=False):
 
 def bearer():
     a = request.headers.get("Authorization", "")
-    return verify_access(a[7:].strip()) if a.lower().startswith("bearer ") else None
+    if not a.lower().startswith("bearer "): return None
+    tok = a[7:].strip()
+    p = verify_access(tok)
+    if p: return p
+    # token simples da lib (/user/login): resolve pelo deviceId dono do token
+    rows = db().execute("SELECT id, device_id FROM users WHERE provider='device'").fetchall()
+    for r in rows:
+        if hmac.compare_digest(_legacy_token(r["id"], r["device_id"]), tok):
+            return {"sub": r["id"], "deviceId": r["device_id"]}
+    return None
 
 def require_auth():
     p = bearer()
@@ -214,6 +223,71 @@ def ping(): return jsonify({"pong": True, "serverTime": now_iso()})
 
 @app.route("/api/v1/userLogin", methods=["POST"])
 def user_login(): return login_core(request.get_json(silent=True) or {}, False)
+
+# ---------------------------------------------------------------- login da lib (libgztxx7.so)
+# A lib nativa do mod chama POST /user/login {"DeviceId": "..."} e espera
+# {"User": {..., "token": "..."}, "PhotonJwt": ..., "equippedCosmetics": {...}}.
+# Adaptado do formato observado na backend antiga (campos extras nao usados sao tolerados).
+def _stumble_id(user_id, device_id):
+    return hashlib.sha256(f"{user_id}:{device_id}".encode()).hexdigest()[:32].upper()
+
+def _legacy_token(user_id, device_id):
+    return hashlib.sha256(f"legacy:{user_id}:{device_id}:{SECRET}".encode()).hexdigest()[:24]
+
+def legacy_user(row, device_id):
+    created = row["created_at"]; nick = row["nick"] or "PastPlayer"
+    return {
+        "_id": hashlib.sha256(f"oid:{row['id']}".encode()).hexdigest()[:24],
+        "id": row["id"], "deviceId": device_id,
+        "stumbleId": _stumble_id(row["id"], device_id),
+        "username": nick, "country": "BR", "region": "SA",
+        "token": _legacy_token(row["id"], device_id),
+        "version": "0.99", "createdAt": created, "lastLogin": created,
+        "newsVersion": 0, "skillRating": 0, "experience": 0, "crowns": 0,
+        "hiddenRating": 0, "isBanned": False,
+        "friends": [], "sentFriendRequests": [], "receivedFriendRequests": [],
+        "inventory": [{"userId": row["id"], "itemId": 803, "itemType": "DUPLICATE_BANK", "item": "CONFIG_VERSION", "amount": 3}],
+        "skins": ["SKIN1", "SKIN2"],
+        "emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
+        "animations": ["animation1"], "footsteps": ["footsteps_smoke"],
+        "hasBattlePass": False, "passTokens": 0, "freePassRewards": [], "premiumPassRewards": [],
+        "balances": [
+            {"name": "coins", "amount": 10000, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
+            {"name": "remove_ads", "amount": 0, "secondsSince": 0, "secondsPerUnit": 0, "maxAmount": 0, "lastGiven": created},
+        ],
+        "Rewards": [], "availableNewsVersion": 0, "latestNewsIdBackend": 0,
+        "battlePass": {"freePassRewards": [], "premiumPassRewards": [], "passTokens": 0, "hasPurchased": False, "passID": 72, "secondsToEnd": 904064, "experience": 0, "slotsClaimed": [], "hasUsedDiscount": False, "xpBoosters": []},
+        "secondsSinceCreated": 0, "age": 0, "kidFriendlyMode": 0, "termsOfServiceVersion": 0,
+        "xpRoad": {"userId": row["id"], "xpRoadId": 0, "lastClaimedLevel": 1, "isVeteran": True, "claimedRewardsIds": [], "hasBeenEnabled": True, "currentLevelCap": 70, "isOnboarding": False, "onboardingFeaturesUnlocked": []},
+        "userFlags": {"hasUsedFreeNameChange": False, "hasCoinConversionPopupShown": False, "hasCoinConversionCompleted": False},
+        "offerSequenceState": [],
+        "userProfile": {"userId": row["id"], "userName": nick, "country": "BR", "trophies": 0, "crowns": 0, "experience": 0, "hiddenRating": 0, "isOnline": True, "lastSeenDate": created, "skin": "SKIN1"},
+        "featureFlags": [],
+        "googleId": "", "facebookId": "", "appleId": "", "scopelyId": "", "steamTicket": "",
+        "equippedCosmetics": {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1", "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi", "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""},
+    }
+
+@app.route("/", methods=["GET"])
+def root_status():
+    return jsonify({"status": "ONLINE", "message": "sgpast worked!", "version": "1.0.0", "timestamp": now_iso()})
+
+@app.route("/user/login", methods=["POST"])
+def legacy_login():
+    d = request.get_json(silent=True) or {}
+    device_id = str(d.get("DeviceId") or d.get("deviceId") or "").strip()
+    if not device_id:
+        return jsonify({"message": "DeviceId is required"}), 400
+    key = hashlib.sha256(device_id.encode()).hexdigest()
+    row = db().execute("SELECT * FROM users WHERE provider='device' AND provider_key=?", (key,)).fetchone()
+    if row is None:
+        nick = str(d.get("nickName") or d.get("username") or "").strip() or f"PastPlayer {secrets.token_hex(5)}"
+        cur = db().execute(
+            "INSERT INTO users(nick,nick_hash,provider,provider_key,email,password_hash,salt,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (nick, nick_hash(nick), "device", key, None, None, None, device_id, now_iso()))
+        db().commit()
+        row = db().execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
+    user = legacy_user(row, device_id)
+    return jsonify({"User": user, "PhotonJwt": "", "equippedCosmetics": user["equippedCosmetics"]})
 
 @app.route("/api/v1/userConnect", methods=["POST"])
 def user_connect():
