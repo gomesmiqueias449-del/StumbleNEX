@@ -54,6 +54,12 @@ def shared_json():
     except Exception:
         return jsonify({"error": "Shared.json indisponivel"}), 404
 
+@app.route("/shared/<int:config_version>/<locale>", methods=["GET"])
+def legacy_shared(config_version, locale):
+    # Clientes Unity consultam a configuracao por /shared/1/NULL.
+    # Servir o mesmo payload evita o loop de 404 antes do login.
+    return shared_json()
+
 # Todos os mapas do jogo (LevelManager.GetLevel(levelID);
 # o torneio clássico usa overrideLevelIds com esta lista inteira (sem exclude).
 ALL_MAPS = [
