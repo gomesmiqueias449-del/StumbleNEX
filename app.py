@@ -1,0 +1,696 @@
+"""
+Backend NOVA — Stumble Past (stumblepast0.1.3.apk)
+Login + Backbone de torneio (Gimmebreak.Backbone, igual ao APK) + painel admin
+para enviar o torneio clássico ao jogo, com todos os mapas.
+
+Rotas do jogo (Bearer):
+  POST /api/v1/ping | userLogin | userConnect | refreshAccessToken
+  POST /api/v1/userGet | userChangeNick | userReport
+  POST /api/v2/tournamentGetList | tournamentGetData | tournamentPartyCreateInvite
+  POST /api/v1/tournamentGetScores | tournamentGetMatches | tournamentGetMatchesByIds
+  POST /api/v1/tournamentMatchGetGameSessions | tournamentSignup | tournamentProcessInvite
+  POST /api/v1/tournamentPartyAcceptInvite | tournamentPartyCreateCode
+  POST /api/v1/tournamentPartyJoinByCode | tournamentPartyRemoveUser
+  POST /api/v1/gameSessionCreate | gameSessionSetResult   (mapas/sessão)
+  GET  /oauth2/auth  (Porter/Scopely PKCE)
+
+Painel (SEM token — liberado):
+  GET  /painel/                     -> HTML do painel
+  GET  /admin/api/tournaments       -> lista
+  POST /admin/api/tournaments       -> cria torneio (presets: classico = todos os mapas)
+  POST /admin/api/tournaments/<id>/status  -> muda status (abre/encerra)
+  DELETE /admin/api/tournaments/<id>
+  GET  /admin/api/stats | /admin/api/maps
+
+Uso: PORT=8000 python3 app.py   # sem ADMIN_TOKEN
+"""
+import hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
+from datetime import datetime, timezone, timedelta
+from flask import Flask, request, jsonify, g, Response
+
+PORT = int(os.environ.get("PORT", "8000"))
+DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
+SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
+ACCESS_TTL = int(os.environ.get("ACCESS_TTL_SECONDS", "3600"))
+REFRESH_TTL = int(os.environ.get("REFRESH_TTL_SECONDS", "2592000"))
+
+app = Flask(__name__)
+
+# Todos os mapas do jogo (levelIds). O cliente resolve por LevelManager.GetLevel(levelID);
+# o torneio clássico usa overrideLevelIds com esta lista inteira (sem exclude).
+ALL_MAPS = [
+    "BouncyBlockDash","BlockDash","BumperBlockDash","CannonBlockDash","LaserDash","SpinnerDash",
+    "SkyHighBlockDash","TripleBlockDash","FallBalls","RaceCrash","TumbleStadium","RushHour",
+    "SlideStumble","Kickoff","HexagonHeist","FruitFall","NightRiders","SnowStumble",
+    "LavaLand","DizzyDashes","PixelDash","HoopsHoppers","BumpArena","RocketRush",
+    "SkiFall","VolleyFall","WallClimbers","WindyWalls","ZoneConquer","CubeCrash",
+    "BridgeCrossing","ClimbClash","CrownClimb","FinalFall","TeamTumble","MapleMaze",
+]
+
+# ---------------------------------------------------------------- db
+def db():
+    if not hasattr(g, "_db"):
+        g._db = sqlite3.connect(DB); g._db.row_factory = sqlite3.Row
+    return g._db
+
+@app.teardown_appcontext
+def close_db(_=None):
+    if hasattr(g, "_db"): g._db.close()
+
+def init_db():
+    c = sqlite3.connect(DB)
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, nick TEXT NOT NULL,
+      nick_hash INTEGER, provider TEXT NOT NULL, provider_key TEXT NOT NULL, email TEXT,
+      password_hash TEXT, salt TEXT, device_id TEXT, created_at TEXT NOT NULL,
+      UNIQUE(provider, provider_key));
+    CREATE TABLE IF NOT EXISTS refresh_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+      device_id TEXT, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS tournaments(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+      type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL,
+      time TEXT, invitation_opens TEXT, invitation_closes TEXT, registration_opens TEXT,
+      max_invites INTEGER DEFAULT 0, party_size INTEGER DEFAULT 1, phase_count INTEGER DEFAULT 1,
+      round_count INTEGER DEFAULT 1, current_phase_id INTEGER DEFAULT 1, is_admin INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tournament_signups(tournament_id INTEGER, user_id INTEGER,
+      PRIMARY KEY(tournament_id, user_id));
+    CREATE TABLE IF NOT EXISTS tournament_matches(id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tournament_id INTEGER, match_id INTEGER, phase_id INTEGER DEFAULT 1, group_id INTEGER DEFAULT 0,
+      round_id INTEGER DEFAULT 1, secret TEXT, deadline TEXT, status INTEGER DEFAULT 0, users TEXT);
+    CREATE TABLE IF NOT EXISTS tournament_scores(tournament_id INTEGER, user_id INTEGER,
+      phase_id INTEGER DEFAULT 1, group_id INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
+      total_points INTEGER DEFAULT 0, match_wins INTEGER DEFAULT 0, match_loses INTEGER DEFAULT 0,
+      game_wins INTEGER DEFAULT 0, game_loses INTEGER DEFAULT 0, seed INTEGER DEFAULT 0,
+      PRIMARY KEY(tournament_id, user_id, phase_id));
+    CREATE TABLE IF NOT EXISTS parties(tournament_id INTEGER, code TEXT, owner_id INTEGER,
+      members TEXT, PRIMARY KEY(tournament_id, code));
+    CREATE TABLE IF NOT EXISTS game_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tournament_id INTEGER, match_id INTEGER, user_id INTEGER, level_id TEXT,
+      result TEXT, created_at TEXT);
+    """)
+    c.commit(); c.close()
+
+# ---------------------------------------------------------------- utils
+def now_iso(dt=None):
+    dt = dt or datetime.now(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+def hash_pw(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 120_000).hex(), salt
+
+def nick_hash(nick): return int(hashlib.sha256(nick.lower().encode()).hexdigest()[:8], 16) % 2_000_000_000
+
+def sign(p):
+    body = f"{p['sub']}.{p['deviceId']}.{p['exp']}.{p['jti']}"
+    return hmac.new(SECRET.encode(), body.encode(), hashlib.sha256).hexdigest()
+
+def make_access(user_id, device_id):
+    exp = int(time.time()) + ACCESS_TTL
+    p = {"sub": user_id, "deviceId": device_id, "exp": exp, "jti": secrets.token_hex(8)}
+    p["sig"] = sign(p); return p
+
+def verify_access(token):
+    try:
+        p = json.loads(token)
+        if int(time.time()) > p["exp"]: return None
+        return p if hmac.compare_digest(p.get("sig",""), sign(p)) else None
+    except Exception: return None
+
+def make_refresh(user_id, device_id):
+    raw = secrets.token_urlsafe(32)
+    db().execute("INSERT INTO refresh_tokens VALUES (?,?,?,?)",
+                 (hashlib.sha256(raw.encode()).hexdigest(), user_id, device_id, int(time.time())+REFRESH_TTL))
+    db().commit(); return raw
+
+def err(code, message, ref=None, http=200):
+    return jsonify({"errorCode": code, "errorMessage": message, "errorReference": ref or ""}), http
+
+def public_user(r):
+    return {"userId": r["id"], "userID": r["id"], "id": r["id"], "nick": r["nick"], "nickName": r["nick"],
+            "nickNameHash": r["nick_hash"], "nickhashnumber": r["nick_hash"], "provider": r["provider"],
+            "email": r["email"], "deviceId": r["device_id"], "createdAt": r["created_at"],
+            "accountCreatedAt": r["created_at"]}
+
+def auth_response(row, device_id, is_new=False):
+    acc = make_access(row["id"], device_id); ref = make_refresh(row["id"], device_id)
+    exp = datetime.fromtimestamp(acc["exp"], timezone.utc).isoformat().replace("+00:00","Z")
+    tok = json.dumps(acc)
+    return {"userId": row["id"], "userID": row["id"], "accessToken": tok, "AccessToken": tok,
+            "refreshToken": ref, "RefreshToken": ref, "expireAt": exp, "expiresIn": ACCESS_TTL,
+            "expires_in": ACCESS_TTL, "deviceId": device_id, "DeviceId": device_id,
+            "nick": row["nick"], "nickName": row["nick"], "nickNameHash": row["nick_hash"],
+            "isNewUser": is_new, "createNewUser": is_new, "user": public_user(row), "userData": public_user(row)}
+
+def bearer():
+    a = request.headers.get("Authorization", "")
+    return verify_access(a[7:].strip()) if a.lower().startswith("bearer ") else None
+
+def require_auth():
+    p = bearer()
+    return (p, None) if p else (None, err(401, "Invalid or expired access token.", "invalid_access_token", 401))
+
+def is_admin():
+    return True  # SEM ADMIN_TOKEN: painel/criação de torneio liberados
+
+def require_admin():
+    return None  # sem token
+
+# ---------------------------------------------------------------- login (mesmas rotas)
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+def validate_provider(data):
+    provider = (data.get("provider") or data.get("providerName") or "").strip()
+    params = data.get("parameters") or data
+    if not provider:
+        provider = "email" if params.get("email") else "anonym"
+    p = provider.lower()
+    if p in ("anonym", "anonymous"):
+        uid = str(params.get("uniqueId") or data.get("uniqueId") or "")
+        if not (64 <= len(uid) <= 450):
+            raise ValueError("For anonym login 'uniqueId' must be between 64 and 450 characters.")
+        return "anonym", uid, None, None
+    if p == "email":
+        email = str(params.get("email") or data.get("email") or "").strip().lower()
+        password = str(params.get("password") or data.get("password") or "")
+        if not email: raise ValueError("Email cannot be null or empty.")
+        if not EMAIL_RE.match(email): raise ValueError("Provided email is not in valid format.")
+        if not password: raise ValueError("Password cannot be null or empty.")
+        if len(password) < 6: raise ValueError("Password must be at least 6 character long.")
+        return "email", hashlib.sha256(email.encode()).hexdigest(), email, password
+    for k in ("externalId","userId","id","idToken","authCode","userGPGSId","userGPGSIdToken",
+              "userSteamId","userSteamAuthCode","userGCId","userSessionTicket","userPlayfabId","uniqueId"):
+        if params.get(k): return p, str(params[k]), None, None
+    raise ValueError(f"Unsupported or missing credentials for provider '{provider}'.")
+
+def login_core(data, require_existing):
+    try: provider, key, email, password = validate_provider(data)
+    except ValueError as e: return err(400, str(e), "invalid_login_params", 400)
+    create_new = data.get("createNewUser", True)
+    nick = (data.get("nickName") or data.get("nick") or "Player").strip() or "Player"
+    device_id = str(data.get("deviceId") or request.headers.get("X-Device-Id") or uuid.uuid4().hex)
+    row = db().execute("SELECT * FROM users WHERE provider=? AND provider_key=?", (provider, key)).fetchone()
+    is_new = False
+    if row is None:
+        if require_existing or create_new is False:
+            return err(404, "User not found.", "user_not_found", 404)
+        pw = salt = None
+        if password: pw, salt = hash_pw(password)
+        cur = db().execute("INSERT INTO users(nick,nick_hash,provider,provider_key,email,password_hash,salt,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                           (nick, nick_hash(nick), provider, key, email, pw, salt, device_id, now_iso()))
+        db().commit(); row = db().execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone(); is_new = True
+    else:
+        if password and row["password_hash"]:
+            h, _ = hash_pw(password, row["salt"])
+            if not hmac.compare_digest(h, row["password_hash"]):
+                return err(403, "Invalid email or password.", "invalid_credentials", 403)
+        if nick != "Player" and nick != row["nick"]:
+            db().execute("UPDATE users SET nick=?, nick_hash=? WHERE id=?", (nick, nick_hash(nick), row["id"]))
+            db().commit(); row = db().execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
+    return jsonify(auth_response(row, device_id, is_new))
+
+@app.route("/api/v1/ping", methods=["GET","POST"])
+def ping(): return jsonify({"pong": True, "serverTime": now_iso()})
+
+@app.route("/api/v1/userLogin", methods=["POST"])
+def user_login(): return login_core(request.get_json(silent=True) or {}, False)
+
+@app.route("/api/v1/userConnect", methods=["POST"])
+def user_connect():
+    data = request.get_json(silent=True) or {}; p = bearer()
+    if p:
+        row = db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
+        if row: return jsonify(auth_response(row, p.get("deviceId") or data.get("deviceId") or ""))
+    return login_core(data, True)
+
+@app.route("/api/v1/refreshAccessToken", methods=["POST"])
+def refresh():
+    d = request.get_json(silent=True) or {}
+    raw = d.get("refreshToken") or d.get("RefreshToken") or ""; dev = str(d.get("deviceId") or "")
+    if not raw or not dev:
+        return err(400, "Invalid auth context. AccessToken/RefreshToken/DeviceId cannot be null or empty.", "invalid_auth_context", 400)
+    row = db().execute("SELECT * FROM refresh_tokens WHERE token_hash=?",
+                       (hashlib.sha256(raw.encode()).hexdigest(),)).fetchone()
+    if not row or row["expires_at"] < int(time.time()) or row["device_id"] != dev:
+        return err(401, "Endpoint refreshToken returned invalid data.", "invalid_refresh_token", 401)
+    user = db().execute("SELECT * FROM users WHERE id=?", (row["user_id"],)).fetchone()
+    if not user: return err(404, "User not found.", "user_not_found", 404)
+    db().execute("DELETE FROM refresh_tokens WHERE token_hash=?", (row["token_hash"],)); db().commit()
+    return jsonify(auth_response(user, dev, False))
+
+@app.route("/api/v1/userGet", methods=["POST"])
+def user_get():
+    p, e = require_auth()
+    if e: return e
+    row = db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
+    if not row: return err(404, "User not found.", "user_not_found", 404)
+    out = public_user(row); d = request.get_json(silent=True) or {}
+    out.update({"lastUpdate": d.get("lastUpdate"), "lastSynch": now_iso(), "quests": [], "tiles": [], "layouts": []})
+    return jsonify(out)
+
+@app.route("/api/v1/userChangeNick", methods=["POST"])
+def change_nick():
+    p, e = require_auth()
+    if e: return e
+    d = request.get_json(silent=True) or {}; nick = (d.get("nickName") or d.get("nick") or "").strip()
+    if not nick: return err(400, "User nickname cannot be null or empty. Please enter valid nickname.", "invalid_nick", 400)
+    db().execute("UPDATE users SET nick=?, nick_hash=? WHERE id=?",
+                 (nick, int(d.get("preferredNickHash") or nick_hash(nick)), p["sub"])); db().commit()
+    return jsonify(public_user(db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()))
+
+@app.route("/api/v1/userReport", methods=["POST"])
+def user_report():
+    p, e = require_auth()
+    if e: return e
+    return jsonify({"reported": True})
+
+@app.route("/oauth2/auth", methods=["GET"])
+def porter():
+    qs = request.args
+    req = ["redirect_uri","client_id","nonce","state","response_type","code_challenge","code_challenge_method"]
+    miss = [r for r in req if r not in qs]
+    if miss: return err(400, f"Missing OAuth params: {', '.join(miss)}", "invalid_request", 400)
+    tok = make_access(0, request.headers.get("X-Device-Id","porter"))
+    return jsonify({"redirect_uri": qs["redirect_uri"],
+                    "fragment": f"access_token={json.dumps(tok)}&token_type=Bearer&expires_in={ACCESS_TTL}&state={qs['state']}"})
+
+# ---------------------------------------------------------------- torneio (Backbone igual ao APK)
+# Status: -1 Unknown, 0 NotStarted, 1 InvitationOpen, 2 InvitationClose, 3 Finished, 4 Canceled, 5 Running
+def tournament_json(row, user_id=None, full=True):
+    data = json.loads(row["data"] or "{}")
+    signups = db().execute("SELECT COUNT(*) c FROM tournament_signups WHERE tournament_id=?", (row["id"],)).fetchone()["c"]
+    signed = False
+    if user_id:
+        signed = db().execute("SELECT 1 FROM tournament_signups WHERE tournament_id=? AND user_id=?",
+                              (row["id"], user_id)).fetchone() is not None
+    out = {
+        "id": row["id"], "tournamentId": row["id"], "Id": row["id"],
+        "name": row["name"], "tournamentName": row["name"], "Name": row["name"],
+        "type": row["type"], "Type": row["type"],
+        "status": row["status"], "Status": row["status"],
+        "time": row["time"], "Time": row["time"],
+        "invitationOpens": row["invitation_opens"], "invitationCloses": row["invitation_closes"],
+        "registrationOpens": row["registration_opens"],
+        "maxInvites": row["max_invites"], "currentInvites": signups,
+        "partySize": row["party_size"], "phaseCount": row["phase_count"], "roundCount": row["round_count"],
+        "currentPhaseId": row["current_phase_id"], "currentPhaseStarted": row["created_at"],
+        "nextPhase": row["time"], "season": 0, "seasonPart": 0,
+        "isInvitationOnly": bool(data.get("isInvitationOnly", False)),
+        "isAdministrator": bool(row["is_admin"]), "isAdministratorUser": bool(row["is_admin"]),
+        "sponsorName": data.get("sponsorName",""), "sponsorImageUrl": data.get("sponsorImageUrl",""),
+        "image": data.get("image",""), "icon": data.get("icon",""), "themeColor": data.get("themeColor",""),
+        "streamUrl": data.get("streamUrl",""), "highlightsUrl": data.get("highlightsUrl",""),
+        "cashTournament": data.get("cashTournament", False), "cashStatus": data.get("cashStatus", 0),
+        "signedUp": signed, "isSignedUp": signed,
+        "userPosition": None, "userParty": None, "userMatches": [], "bracketMatches": [],
+        "data": data,
+    }
+    if full:
+        out["tournamentData"] = data
+    return out
+
+def get_tournament(tid):
+    return db().execute("SELECT * FROM tournaments WHERE id=?", (tid,)).fetchone()
+
+def body(): return request.get_json(silent=True) or {}
+def tid_of(d=None):
+    d = d if d is not None else body()
+    return d.get("tournamentId") or d.get("tournamentID") or d.get("id") or d.get("Id")
+
+@app.route("/api/v2/tournamentGetList", methods=["POST"])
+def t_list():
+    p, e = require_auth()
+    if e: return e
+    d = body()
+    maxr = int(d.get("maxResults") or 20); page = int(d.get("page") or 0)
+    rows = db().execute("SELECT * FROM tournaments ORDER BY id DESC LIMIT ? OFFSET ?", (maxr, page*maxr)).fetchall()
+    total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
+    items = [tournament_json(r, p["sub"], full=False) for r in rows]
+    return jsonify({"tournaments": items, "items": items, "results": items,
+                    "totalCount": total, "total": total, "page": page, "maxResults": maxr})
+
+@app.route("/api/v2/tournamentGetData", methods=["POST"])
+def t_data():
+    p, e = require_auth()
+    if e: return e
+    row = get_tournament(tid_of())
+    if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
+    out = tournament_json(row, p["sub"], full=True)
+    # userPosition / userMatches / bracketMatches no formato do APK
+    sc = db().execute("SELECT * FROM tournament_scores WHERE tournament_id=? AND user_id=?", (row["id"], p["sub"])).fetchone()
+    if sc:
+        out["userPosition"] = {"phaseId": sc["phase_id"], "rankPosition": sc["position"],
+            "position": sc["position"], "samePosition": sc["position"], "matchLoses": sc["match_loses"],
+            "totalPoints": sc["total_points"], "totalRounds": 0, "groupId": sc["group_id"]}
+    matches = db().execute("SELECT * FROM tournament_matches WHERE tournament_id=? ORDER BY id", (row["id"],)).fetchall()
+    def mjson(m):
+        users = json.loads(m["users"] or "[]")
+        return {"id": m["id"], "matchId": m["match_id"], "phaseId": m["phase_id"], "groupId": m["group_id"],
+                "roundId": m["round_id"], "secret": m["secret"], "deadline": m["deadline"],
+                "status": m["status"], "users": users, "playedGameCount": 0, "gameSessions": []}
+    out["userMatches"] = [mjson(m) for m in matches if any(u.get("userId")==p["sub"] for u in json.loads(m["users"] or "[]"))]
+    out["bracketMatches"] = [mjson(m) for m in matches]
+    party = db().execute("SELECT * FROM parties WHERE tournament_id=? AND owner_id=?", (row["id"], p["sub"])).fetchone()
+    if party: out["userParty"] = {"partyId": party["code"], "code": party["code"], "users": json.loads(party["members"] or "[]")}
+    return jsonify(out)
+
+@app.route("/api/v1/tournamentSignup", methods=["POST"])
+def t_signup():
+    p, e = require_auth()
+    if e: return e
+    row = get_tournament(tid_of())
+    if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
+    if row["status"] in (3, 4):
+        return err(400, "Registration has not opened yet, come back later to sign up for this tournament.", "registration_closed", 400)
+    db().execute("INSERT OR IGNORE INTO tournament_signups VALUES (?,?)", (row["id"], p["sub"]))
+    db().commit()
+    return jsonify({"signedUp": True, "isSignedUp": True, "tournamentId": row["id"], "userId": p["sub"]})
+
+@app.route("/api/v1/tournamentGetScores", methods=["POST"])
+def t_scores():
+    p, e = require_auth()
+    if e: return e
+    d = body(); tid = tid_of(d)
+    if not get_tournament(tid): return err(404, "Tournament not found.", "tournament_not_found", 404)
+    phase = int(d.get("phaseId") or 1); maxr = int(d.get("maxResults") or 100); page = int(d.get("page") or 0)
+    rows = db().execute("SELECT s.*, u.nick FROM tournament_scores s JOIN users u ON u.id=s.user_id "
+                        "WHERE s.tournament_id=? AND s.phase_id=? ORDER BY s.position LIMIT ? OFFSET ?",
+                        (tid, phase, maxr, page*maxr)).fetchall()
+    def sjson(r):
+        return {"partyId": 0, "phaseId": r["phase_id"], "groupId": r["group_id"], "isCheckedIn": True,
+                "position": r["position"], "totalPoints": r["total_points"], "matchWins": r["match_wins"],
+                "matchLoses": r["match_loses"], "gameWins": r["game_wins"], "gameLoses": r["game_loses"],
+                "stat1Summed": 0, "stat2Summed": 0, "seed": r["seed"], "loseWeight": 0, "totalRounds": 0,
+                "userId": r["user_id"], "nick": r["nick"], "nickName": r["nick"],
+                "users": [{"userId": r["user_id"], "nick": r["nick"], "nickName": r["nick"]}]}
+    items = [sjson(r) for r in rows]
+    return jsonify({"scores": items, "items": items, "results": items, "totalCount": len(items)})
+
+def match_json(m):
+    return {"id": m["id"], "matchId": m["match_id"], "phaseId": m["phase_id"], "groupId": m["group_id"],
+            "roundId": m["round_id"], "secret": m["secret"], "deadline": m["deadline"], "status": m["status"],
+            "users": json.loads(m["users"] or "[]"), "playedGameCount": 0, "gameSessions": [],
+            "winScore": 0}
+
+@app.route("/api/v1/tournamentGetMatches", methods=["POST"])
+def t_matches():
+    p, e = require_auth()
+    if e: return e
+    d = body(); tid = tid_of(d)
+    if not get_tournament(tid): return err(404, "Tournament not found.", "tournament_not_found", 404)
+    q = "SELECT * FROM tournament_matches WHERE tournament_id=?"
+    args = [tid]
+    if d.get("phaseId") is not None: q += " AND phase_id=?"; args.append(int(d["phaseId"]))
+    if d.get("onlyInProgress"): q += " AND status NOT IN (3,4)"
+    q += " ORDER BY id LIMIT ? OFFSET ?"
+    args += [int(d.get("maxResults") or 100), int(d.get("page") or 0)*int(d.get("maxResults") or 100)]
+    rows = db().execute(q, args).fetchall()
+    items = [match_json(m) for m in rows]
+    return jsonify({"matches": items, "items": items, "results": items})
+
+@app.route("/api/v1/tournamentGetMatchesByIds", methods=["POST"])
+def t_matches_by_ids():
+    p, e = require_auth()
+    if e: return e
+    d = body(); ids = d.get("matchIds") or d.get("ids") or []
+    if not ids: return jsonify({"matches": [], "items": []})
+    ph = ",".join("?"*len(ids))
+    rows = db().execute(f"SELECT * FROM tournament_matches WHERE id IN ({ph})", list(ids)).fetchall()
+    items = [match_json(m) for m in rows]
+    return jsonify({"matches": items, "items": items})
+
+@app.route("/api/v1/tournamentMatchGetGameSessions", methods=["POST"])
+def t_sessions():
+    p, e = require_auth()
+    if e: return e
+    d = body(); mid = d.get("tournamentMatchId") or d.get("matchId") or d.get("id")
+    rows = db().execute("SELECT * FROM game_sessions WHERE match_id=? ORDER BY id", (mid,)).fetchall()
+    items = [{"gameSessionId": r["id"], "id": r["id"], "tournamentId": r["tournament_id"],
+              "matchId": r["match_id"], "userId": r["user_id"], "levelId": r["level_id"],
+              "result": r["result"], "createdAt": r["created_at"]} for r in rows]
+    return jsonify({"gameSessions": items, "items": items, "results": items})
+
+@app.route("/api/v1/tournamentProcessInvite", methods=["POST"])
+def t_process_invite():
+    p, e = require_auth()
+    if e: return e
+    return jsonify({"processed": True, "inviteId": body().get("inviteId"), "action": body().get("action")})
+
+@app.route("/api/v2/tournamentPartyCreateInvite", methods=["POST"])
+def t_party_invite():
+    p, e = require_auth()
+    if e: return e
+    d = body(); tid = tid_of(d)
+    if not get_tournament(tid): return err(404, "Tournament not found.", "tournament_not_found", 404)
+    inv_id = int(time.time()) % 100000000
+    return jsonify({"partyInviteId": inv_id, "inviteId": inv_id, "tournamentId": tid,
+                    "inviteUserId": d.get("inviteUserId"), "inviteUserNick": d.get("inviteUserNick","")})
+
+@app.route("/api/v1/tournamentPartyAcceptInvite", methods=["POST"])
+def t_party_accept():
+    p, e = require_auth()
+    if e: return e
+    return jsonify({"accepted": True, "partyInviteId": body().get("partyInviteId")})
+
+def new_code(n=6):
+    return "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(n))
+
+@app.route("/api/v1/tournamentPartyCreateCode", methods=["POST"])
+def t_party_code():
+    p, e = require_auth()
+    if e: return e
+    d = body(); tid = tid_of(d); row = get_tournament(tid)
+    if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
+    existing = db().execute("SELECT * FROM parties WHERE tournament_id=? AND owner_id=?", (tid, p["sub"])).fetchone()
+    if existing and not d.get("recreate"):
+        return jsonify({"partyCode": existing["code"], "code": existing["code"], "tournamentId": tid})
+    code = new_code()
+    me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
+    members = [{"userId": p["sub"], "nick": me["nick"] if me else "Player"}]
+    db().execute("INSERT OR REPLACE INTO parties VALUES (?,?,?,?)", (tid, code, p["sub"], json.dumps(members)))
+    db().commit()
+    return jsonify({"partyCode": code, "code": code, "tournamentId": tid})
+
+@app.route("/api/v1/tournamentPartyJoinByCode", methods=["POST"])
+def t_party_join():
+    p, e = require_auth()
+    if e: return e
+    d = body(); tid = tid_of(d); code = (d.get("partyCode") or d.get("code") or "").upper()
+    party = db().execute("SELECT * FROM parties WHERE tournament_id=? AND code=?", (tid, code)).fetchone()
+    if not party: return err(404, "Party not found for code.", "party_not_found", 404)
+    members = json.loads(party["members"] or "[]")
+    if not any(m.get("userId")==p["sub"] for m in members):
+        me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
+        members.append({"userId": p["sub"], "nick": me["nick"] if me else "Player"})
+        db().execute("UPDATE parties SET members=? WHERE tournament_id=? AND code=?", (json.dumps(members), tid, code))
+        db().commit()
+    return jsonify({"joined": True, "partyCode": code, "code": code, "tournamentId": tid, "users": members})
+
+@app.route("/api/v1/tournamentPartyRemoveUser", methods=["POST"])
+def t_party_remove():
+    p, e = require_auth()
+    if e: return e
+    d = body(); tid = tid_of(d); uid = d.get("removeUserId") or d.get("userId")
+    party = db().execute("SELECT * FROM parties WHERE tournament_id=? AND owner_id=?", (tid, p["sub"])).fetchone()
+    if party:
+        members = [m for m in json.loads(party["members"] or "[]") if m.get("userId") != uid]
+        db().execute("UPDATE parties SET members=? WHERE tournament_id=? AND code=?", (json.dumps(members), tid, party["code"]))
+        db().commit()
+    return jsonify({"removed": True, "tournamentId": tid, "removeUserId": uid})
+
+# gameSession: cria sessão (sorteia mapa de ALL_MAPS se não vier) / grava resultado
+@app.route("/api/v1/gameSessionCreate", methods=["POST"])
+def gs_create():
+    p, e = require_auth()
+    if e: return e
+    d = body()
+    level = d.get("levelId") or d.get("mapId") or secrets.choice(ALL_MAPS)
+    cur = db().execute("INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
+                       (d.get("tournamentId"), d.get("matchId") or d.get("tournamentMatchId"), p["sub"], level, None, now_iso()))
+    db().commit()
+    return jsonify({"gameSessionId": cur.lastrowid, "id": cur.lastrowid, "levelId": level, "mapId": level})
+
+@app.route("/api/v1/gameSessionSetResult", methods=["POST"])
+def gs_result():
+    p, e = require_auth()
+    if e: return e
+    d = body(); gid = d.get("gameSessionId") or d.get("id")
+    db().execute("UPDATE game_sessions SET result=? WHERE id=?", (json.dumps(d.get("result") or d), gid))
+    db().commit()
+    return jsonify({"gameSessionId": gid, "saved": True})
+
+# ---------------------------------------------------------------- painel admin
+def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5):
+    """Monta o tournamentData no formato que o APK lê (Tournament/TournamentRound)."""
+    maps = maps or list(ALL_MAPS)
+    start = datetime.now(timezone.utc) + timedelta(hours=start_in_hours)
+    rounds_json = []
+    for i in range(1, rounds+1):
+        rounds_json.append({
+            "id": i, "Id": i, "maxLength": 300, "minGameLength": 30, "winScore": 100,
+            "maxGameCount": len(maps),
+            "gamePointDistribution": "1:10,2:8,3:6,4:4,5:2",
+            "matchPointDistribution": "1:25,2:18,3:12,4:8",
+            "overrideLevelIds": ",".join(maps),
+            "excludeLevelIds": "",
+            "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": ""},
+        })
+    return {
+        "tournamentData": {
+            "id": 0, "type": 0, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
+            "minCheckinsPerTeam": 1, "groupCount": 1, "seedLoserBracket": False,
+            "allowedRebuyCount": 0, "allowedRebuyUntilRoundId": 0, "rebuyPrice": 0,
+            "invitationSetting": {"isInvitationOnly": False, "maxInvites": 0},
+            "requirements": {"minRank": 0},
+            "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16},
+            "phase": [{"id": 1, "Id": 1, "round": rounds_json}],
+            "prizeSetting": {"reward": [{"fromPlace": 1, "toPlace": 1, "potShare": 1.0, "text": "1º lugar", "items": [], "images": []}]},
+        },
+        "invitationSetting": {"isInvitationOnly": False},
+        "requirements": {"minRank": 0},
+        "rulesSetting": {"maxTeams": 16, "maxLoses": 1},
+        "phase": [{"id": 1, "Id": 1, "round": rounds_json}],
+        "round": rounds_json,
+        "prizeSetting": {"reward": []},
+        "descriptionData": [{"language": "pt", "name": name, "description": "Torneio clássico com todos os mapas"}],
+        "sponsorData": {"sponsorName": ""}, "streamData": {"streamLink": ""},
+        "replayData": {"replayLink": "", "replayExpires": ""}, "highlightsLink": "",
+        "overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
+        "maps": maps, "allMaps": maps,
+        "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
+                    "regionServer": "", "regionCluster": ""},
+        "isInvitationOnly": False,
+    }
+
+@app.route("/admin/api/tournaments", methods=["GET"])
+def admin_list():
+    e = require_admin()
+    if e: return e
+    rows = db().execute("SELECT * FROM tournaments ORDER BY id DESC").fetchall()
+    return jsonify({"tournaments": [tournament_json(r, None, full=True) for r in rows]})
+
+@app.route("/admin/api/tournaments", methods=["POST"])
+def admin_create():
+    e = require_admin()
+    if e: return e
+    d = body()
+    preset = d.get("preset", "classico")
+    if preset == "classico":
+        data = classic_data(d.get("name") or "Torneio Clássico", d.get("maps") or list(ALL_MAPS),
+                            int(d.get("startInHours") or 1), int(d.get("rounds") or 5))
+        name = d.get("name") or "Torneio Clássico"
+    else:
+        data = d.get("data") or classic_data(d.get("name") or "Torneio")
+        name = d.get("name") or "Torneio"
+    start = d.get("time") or now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
+    cur = db().execute(
+        "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (name, int(d.get("type") or 0), int(d.get("status") or 5), json.dumps(data), start,
+         d.get("invitationOpens") or start, d.get("invitationCloses") or start, d.get("registrationOpens") or start,
+         int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, int(d.get("rounds") or 5), 1,
+         1 if d.get("isAdmin", True) else 0, now_iso()))
+    db().commit()
+    row = get_tournament(cur.lastrowid)
+    return jsonify({"ok": True, "tournament": tournament_json(row, None, full=True)}), 201
+
+@app.route("/admin/api/tournaments/<int:tid>/status", methods=["POST"])
+def admin_status(tid):
+    e = require_admin()
+    if e: return e
+    row = get_tournament(tid)
+    if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
+    st = int(body().get("status", row["status"]))
+    db().execute("UPDATE tournaments SET status=? WHERE id=?", (st, tid)); db().commit()
+    return jsonify({"ok": True, "id": tid, "status": st})
+
+@app.route("/admin/api/tournaments/<int:tid>", methods=["DELETE"])
+def admin_delete(tid):
+    e = require_admin()
+    if e: return e
+    db().execute("DELETE FROM tournaments WHERE id=?", (tid,))
+    db().execute("DELETE FROM tournament_signups WHERE tournament_id=?", (tid,))
+    db().execute("DELETE FROM tournament_matches WHERE tournament_id=?", (tid,))
+    db().execute("DELETE FROM tournament_scores WHERE tournament_id=?", (tid,))
+    db().commit()
+    return jsonify({"ok": True, "deleted": tid})
+
+@app.route("/admin/api/stats", methods=["GET"])
+def admin_stats():
+    e = require_admin()
+    if e: return e
+    return jsonify({
+        "users": db().execute("SELECT COUNT(*) c FROM users").fetchone()["c"],
+        "tournaments": db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"],
+        "signups": db().execute("SELECT COUNT(*) c FROM tournament_signups").fetchone()["c"],
+        "matches": db().execute("SELECT COUNT(*) c FROM tournament_matches").fetchone()["c"],
+        "gameSessions": db().execute("SELECT COUNT(*) c FROM game_sessions").fetchone()["c"],
+        "maps": len(ALL_MAPS)})
+
+@app.route("/admin/api/maps", methods=["GET"])
+def admin_maps():
+    e = require_admin()
+    if e: return e
+    return jsonify({"maps": ALL_MAPS, "total": len(ALL_MAPS)})
+
+PANEL_HTML = r"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<title>Stumble Past — Painel de Torneio</title>
+<style>body{font-family:system-ui;background:#0f1226;color:#e8eaf6;margin:0;padding:24px}
+.card{background:#1b1f3a;border-radius:12px;padding:16px;margin-bottom:16px}
+input,select,button{padding:8px;border-radius:8px;border:1px solid #39406e;background:#12152c;color:#fff}
+button{background:#5b6cff;cursor:pointer;font-weight:600}button.danger{background:#c0392b}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2f55;text-align:left}
+.badge{padding:2px 8px;border-radius:99px;background:#39406e;font-size:12px}code{background:#12152c;padding:2px 6px;border-radius:6px}
+</style></head><body>
+<h1>🏆 Stumble Past — Painel de Torneio (Backbone)</h1>
+<div class="card"><span id="stats"></span> <small>(painel liberado — sem ADMIN_TOKEN)</small></div>
+<div class="card"><h3>Criar torneio clássico (todos os mapas)</h3>
+<label>Nome <input id="name" value="Torneio Clássico"></label>
+<label>Rounds <input id="rounds" type="number" value="5" style="width:60px"></label>
+<label>Inicia em (h) <input id="hours" type="number" value="1" style="width:60px"></label>
+<button onclick="createT()">Criar e enviar ao jogo</button>
+<p><small>Preset: <code>overrideLevelIds</code> = todos os <span id="nmaps"></span> mapas, <code>excludeLevelIds</code> vazio, status <b>Running (5)</b>.</small></p>
+<div id="maps"></div></div>
+<div class="card"><h3>Torneios</h3><table><thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Inscritos</th><th>Ações</th></tr></thead>
+<tbody id="list"></tbody></table></div>
+<script>
+const H=()=>({'Content-Type':'application/json'});
+async function load(){
+  const s=await (await fetch('/admin/api/stats',{headers:H()})).json().catch(()=>({}));
+  document.getElementById('stats').textContent=s.users!==undefined?`👥 ${s.users} usuários · 🏟 ${s.tournaments} torneios · 🗺 ${s.maps} mapas`:'';
+  document.getElementById('nmaps').textContent=s.maps||'';
+  const m=await (await fetch('/admin/api/maps',{headers:H()})).json().catch(()=>({maps:[]}));
+  document.getElementById('maps').innerHTML=(m.maps||[]).map(x=>`<span class="badge">${x}</span>`).join(' ');
+  const d=await (await fetch('/admin/api/tournaments',{headers:H()})).json().catch(()=>({tournaments:[]}));
+  document.getElementById('list').innerHTML=(d.tournaments||[]).map(t=>`<tr><td>${t.id}</td><td>${t.name}</td><td><span class="badge">${t.status}</span></td><td>${t.currentInvites}</td>
+  <td><button onclick="setStatus(${t.id},5)">Abrir</button> <button onclick="setStatus(${t.id},3)">Encerrar</button> <button class="danger" onclick="del(${t.id})">Excluir</button></td></tr>`).join('')||'<tr><td colspan="5">Nenhum torneio ainda.</td></tr>';
+}
+async function createT(){
+  const body={preset:'classico',name:document.getElementById('name').value,rounds:+document.getElementById('rounds').value,startInHours:+document.getElementById('hours').value,status:5};
+  const r=await (await fetch('/admin/api/tournaments',{method:'POST',headers:H(),body:JSON.stringify(body)})).json();
+  alert(r.ok?'Torneio criado! ID '+r.tournament.id+' — já aparece no jogo via tournamentGetList.':'Erro: '+JSON.stringify(r)); load();
+}
+async function setStatus(id,st){await fetch(`/admin/api/tournaments/${id}/status`,{method:'POST',headers:H(),body:JSON.stringify({status:st})});load();}
+async function del(id){if(confirm('Excluir torneio '+id+'?')){await fetch(`/admin/api/tournaments/${id}`,{method:'DELETE',headers:H()});load();}}
+load();
+</script></body></html>"""
+
+@app.route("/painel/", methods=["GET"])
+@app.route("/painel", methods=["GET"])
+def panel(): return Response(PANEL_HTML, mimetype="text/html")
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"ok": True, "routes": [
+        "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userConnect",
+        "POST /api/v1/refreshAccessToken","POST /api/v1/userGet","POST /api/v1/userChangeNick","POST /api/v1/userReport",
+        "POST /api/v2/tournamentGetList","POST /api/v2/tournamentGetData","POST /api/v2/tournamentPartyCreateInvite",
+        "POST /api/v1/tournamentGetScores","POST /api/v1/tournamentGetMatches","POST /api/v1/tournamentGetMatchesByIds",
+        "POST /api/v1/tournamentMatchGetGameSessions","POST /api/v1/tournamentSignup","POST /api/v1/tournamentProcessInvite",
+        "POST /api/v1/tournamentPartyAcceptInvite","POST /api/v1/tournamentPartyCreateCode",
+        "POST /api/v1/tournamentPartyJoinByCode","POST /api/v1/tournamentPartyRemoveUser",
+        "POST /api/v1/gameSessionCreate","POST /api/v1/gameSessionSetResult","GET /oauth2/auth",
+        "GET /painel/","GET/POST/DELETE /admin/api/tournaments"]})
+
+if __name__ == "__main__":
+    init_db()
+    app.run(host="0.0.0.0", port=PORT)
