@@ -24,13 +24,18 @@ Painel (SEM token — liberado):
 
 Uso: PORT=8000 python3 app.py   # sem ADMIN_TOKEN
 """
-import hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
+import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, g, Response
 
 PORT = int(os.environ.get("PORT", "8000"))
 DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
 SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
+# Segredo do PhotonJwt (HS256). No Render, defina PHOTON_JWT_SECRET (ou LEAGUE_SALT).
+# O JWT precisa ser aceito pela validação customizada do Photon (VerifyPhoton):
+# payload {stumbleId, deviceId, username}, issuer StumbleLeaguePhoton, 30 dias.
+PHOTON_SECRET = (os.environ.get("PHOTON_JWT_SECRET") or os.environ.get("LEAGUE_SALT")
+                 or os.environ.get("AUTH_SECRET") or "stumble-past-photon-secret")
 ACCESS_TTL = int(os.environ.get("ACCESS_TTL_SECONDS", "3600"))
 REFRESH_TTL = int(os.environ.get("REFRESH_TTL_SECONDS", "2592000"))
 
@@ -234,6 +239,36 @@ def _stumble_id(user_id, device_id):
 def _legacy_token(user_id, device_id):
     return hashlib.sha256(f"legacy:{user_id}:{device_id}:{SECRET}".encode()).hexdigest()[:24]
 
+def _b64url(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+def make_photon_jwt(stumble_id, device_id, username):
+    """JWT HS256 no formato da backend antiga (generatePhotonJwt):
+    header {"alg":"HS256","typ":"JWT"}, payload com stumbleId/deviceId/username,
+    iss=StumbleLeaguePhoton, exp=iat+30d."""
+    now = int(time.time())
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {"stumbleId": stumble_id, "deviceId": device_id, "username": username,
+               "iat": now, "exp": now + 30 * 24 * 3600, "iss": "StumbleLeaguePhoton"}
+    signing = (_b64url(json.dumps(header, separators=(",", ":")).encode()) + "."
+               + _b64url(json.dumps(payload, separators=(",", ":")).encode()))
+    sig = hmac.new(PHOTON_SECRET.encode(), signing.encode(), hashlib.sha256).digest()
+    return signing + "." + _b64url(sig)
+
+def verify_photon_jwt(token):
+    try:
+        header_b64, payload_b64, sig_b64 = token.strip().split(".")
+        signing = f"{header_b64}.{payload_b64}"
+        expected = _b64url(hmac.new(PHOTON_SECRET.encode(), signing.encode(), hashlib.sha256).digest())
+        if not hmac.compare_digest(expected, sig_b64):
+            return None
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)))
+        if int(time.time()) > int(payload.get("exp", 0)):
+            return None
+        return payload
+    except Exception:
+        return None
+
 def legacy_user(row, device_id):
     created = row["created_at"]; nick = row["nick"] or "PastPlayer"
     return {
@@ -296,7 +331,42 @@ def legacy_login():
         db().commit()
         row = db().execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
     user = legacy_user(row, device_id)
-    return jsonify({"User": user, "PhotonJwt": "", "equippedCosmetics": user["equippedCosmetics"]})
+    photon_jwt = make_photon_jwt(user["stumbleId"], device_id, user["username"])
+    return jsonify({"User": user, "PhotonJwt": photon_jwt, "equippedCosmetics": user["equippedCosmetics"]})
+
+def _verify_photon_common():
+    """Validação customizada do Photon (igual à VerifyPhoton das backends públicas):
+    lê o JWT do header Authorization e confere stumbleId/deviceId/username."""
+    token = (request.headers.get("Authorization") or "").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    # o hook da lib também pode mandar o token no corpo (authPostData)
+    if not token:
+        d = request.get_json(silent=True) or {}
+        token = str(d.get("token") or d.get("PhotonJwt") or d.get("jwt") or "").strip()
+    if not token:
+        return jsonify({"ResultCode": -1, "Message": "Authorization header missing"})
+    decoded = verify_photon_jwt(token)
+    if not decoded:
+        return jsonify({"ResultCode": -1, "Message": "Invalid token"})
+    row = db().execute("SELECT * FROM users WHERE device_id=?", (decoded.get("deviceId"),)).fetchone()
+    if row is None:
+        # aceita pelo payload mesmo sem usuário local (device ainda não logou aqui)
+        return jsonify({"ResultCode": 1, "UserId": token})
+    user = legacy_user(row, decoded.get("deviceId") or row["device_id"])
+    if (decoded.get("stumbleId") != user["stumbleId"] or decoded.get("deviceId") != user["deviceId"]
+            or decoded.get("username") != user["username"]):
+        return jsonify({"ResultCode": -1, "Message": "Token validation failed"})
+    return jsonify({"ResultCode": 1, "UserId": token})
+
+@app.route("/photon/auth", methods=["POST"])
+def photon_auth():
+    return _verify_photon_common()
+
+@app.route("/login", methods=["POST"])
+def login_alias():
+    # alias usado por algumas builds (LOGIN FIX das backends públicas)
+    return _verify_photon_common()
 
 @app.route("/api/v1/userConnect", methods=["POST"])
 def user_connect():
@@ -772,9 +842,30 @@ def health():
         "POST /api/v1/tournamentPartyAcceptInvite","POST /api/v1/tournamentPartyCreateCode",
         "POST /api/v1/tournamentPartyJoinByCode","POST /api/v1/tournamentPartyRemoveUser",
         "POST /api/v1/gameSessionCreate","POST /api/v1/gameSessionSetResult","GET /oauth2/auth",
+        "POST /user/login","POST /photon/auth","POST /login",
         "GET /painel/","GET/POST/DELETE /admin/api/tournaments"]})
 
 init_db()  # roda também sob gunicorn (Render), não só no __main__
+
+def seed_tournament():
+    """Garante o torneio clássico na lista: se a tabela estiver vazia (ex.: deploy
+    novo no Render free, que apaga o data.db), cria um torneio Running com todos
+    os mapas. Não duplica se já existir algum torneio."""
+    try:
+        with app.app_context():
+            total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
+            if total:
+                return
+            data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5)
+            start = now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
+            db().execute(
+                "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("Torneio Clássico", 0, 5, json.dumps(data), start, start, start, start, 0, 1, 1, 5, 1, 1, now_iso()))
+            db().commit()
+    except Exception:
+        pass
+
+seed_tournament()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=PORT)
