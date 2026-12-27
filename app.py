@@ -178,6 +178,14 @@ def bearer():
     tok = a[7:].strip()
     p = verify_access(tok)
     if p: return p
+    # PhotonJwt (HS256) do /user/login: o cliente v0.46 usa esse token como
+    # Bearer no /user/inventory/selection. Sem reconhecê-lo, a seleção cai
+    # no fallback anônimo (userId 0) e o cliente para depois da seleção.
+    _ph = verify_photon_jwt(tok)
+    if _ph:
+        _row = db().execute("SELECT id, device_id FROM users WHERE device_id=?",
+                            (_ph.get("deviceId"),)).fetchone()
+        if _row: return {"sub": _row["id"], "deviceId": _row["device_id"]}
     # token simples da lib (/user/login): resolve pelo deviceId dono do token
     rows = db().execute("SELECT id, device_id FROM users WHERE provider='device'").fetchall()
     for r in rows:
