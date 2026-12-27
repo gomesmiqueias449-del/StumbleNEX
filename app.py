@@ -281,6 +281,13 @@ def ping(): return jsonify({"pong": True, "serverTime": now_iso()})
 @app.route("/api/v1/userLogin", methods=["POST"])
 def user_login(): return login_core(request.get_json(silent=True) or {}, False)
 
+@app.route("/api/v1/userLoginExternal", methods=["POST"])
+def user_login_external():
+    # Compatibilidade com o cliente 0.46: o backbone solicita esta rota antes
+    # das operações de torneio. Reutiliza exatamente o mesmo contrato e
+    # validação de credenciais do userLogin; não cria um caminho de bypass.
+    return login_core(request.get_json(silent=True) or {}, False)
+
 # ---------------------------------------------------------------- login da lib (libgztxx7.so)
 # A lib nativa do mod chama POST /user/login {"DeviceId": "..."} e espera
 # {"User": {..., "token": "..."}, "PhotonJwt": ..., "equippedCosmetics": {...}}.
@@ -1073,7 +1080,7 @@ def panel(): return Response(PANEL_HTML, mimetype="text/html")
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"ok": True, "routes": [
-        "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userConnect",
+        "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userLoginExternal","POST /api/v1/userConnect",
         "POST /api/v1/refreshAccessToken","POST /api/v1/userGet","POST /api/v1/userChangeNick","POST /api/v1/userReport",
         "POST /api/v2/tournamentGetList","POST /api/v2/tournamentGetData","POST /api/v2/tournamentPartyCreateInvite",
         "POST /api/v1/tournamentGetScores","POST /api/v1/tournamentGetMatches","POST /api/v1/tournamentGetMatchesByIds",

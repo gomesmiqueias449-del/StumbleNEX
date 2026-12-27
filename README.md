@@ -4,7 +4,7 @@ Login com as mesmas rotas do APK + Backbone de torneio com as mesmas rotas do AP
 **Sem ADMIN_TOKEN:** painel e criação/edição de torneio liberados (nenhum token exigido).
 
 ## Login (mesmas rotas do APK)
-`POST /api/v1/ping | userLogin | userConnect | refreshAccessToken | userGet | userChangeNick | userReport`
+`POST /api/v1/ping | userLogin | userLoginExternal | userConnect | refreshAccessToken | userGet | userChangeNick | userReport`
 `GET /oauth2/auth` (Porter/Scopely PKCE) · Bearer `Authorization: Bearer <accessToken>`
 
 ## Backbone torneio (mesmas rotas do APK)
