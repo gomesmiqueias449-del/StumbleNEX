@@ -1,0 +1,79 @@
+import os
+import secrets
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+_TEST_DB = tempfile.NamedTemporaryFile(prefix="revs-tests-", suffix=".db", delete=False)
+_TEST_DB.close()
+os.environ.setdefault("DB_PATH", _TEST_DB.name)
+os.environ.setdefault("AUTH_SECRET", "local-test-only-auth-secret")
+os.environ.setdefault("PHOTON_JWT_SECRET", "local-test-only-photon-secret")
+
+import app as backend  # noqa: E402
+from revs_login import create_revs_app  # noqa: E402
+
+
+class RevsLoginTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        backend.app.config.update(TESTING=True)
+        cls.app = create_revs_app(backend.app)
+        cls.client = cls.app.test_client()
+
+    def test_revs_health_has_login_surface_only(self):
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["service"], "Revs")
+        self.assertEqual(data["mode"], "login-only")
+        self.assertIn("POST /user/login", data["routes"])
+        self.assertIn("POST /photon/auth", data["routes"])
+        self.assertNotIn("POST /api/v2/tournamentGetList", data["routes"])
+        self.assertEqual(self.client.post("/api/v2/tournamentGetList", json={}).status_code, 404)
+        self.assertEqual(self.client.get("/admin/api/tournaments").status_code, 404)
+        self.assertEqual(self.client.post("/api/v1/gameSessionCreate", json={}).status_code, 404)
+
+    def test_legacy_login_returns_500_coins_and_gems_and_photon_auth_accepts(self):
+        device_id = f"revs-test-{secrets.token_hex(8)}"
+        with patch.object(backend, "REVS_LOGIN_ONLY", True):
+            response = self.client.post(
+                "/user/login",
+                json={"DeviceId": device_id, "nickName": "Revs Test"},
+            )
+            self.assertEqual(response.status_code, 200)
+            raw = response.get_data(as_text=True)
+            self.assertTrue(raw.startswith('{"User":'))
+            payload = response.get_json()
+            balances = {entry["Name"]: entry["Amount"] for entry in payload["User"]["Balances"]}
+            self.assertEqual(balances["coins"], 500)
+            self.assertEqual(balances["gems"], 500)
+            self.assertEqual(payload["User"]["PassTokens"], 0)
+
+            photon = self.client.post(
+                "/photon/auth",
+                data=payload["PhotonJwt"],
+                content_type="text/plain",
+            )
+            self.assertEqual(photon.status_code, 200)
+            self.assertEqual(photon.get_json()["ResultCode"], 1)
+
+    def test_existing_balance_defaults_are_unchanged_outside_revs_mode(self):
+        device_id = f"legacy-test-{secrets.token_hex(8)}"
+        with patch.object(backend, "REVS_LOGIN_ONLY", False):
+            response = self.client.post("/user/login", json={"DeviceId": device_id})
+            self.assertEqual(response.status_code, 200)
+            balances = {entry["Name"]: entry["Amount"] for entry in response.get_json()["User"]["Balances"]}
+            self.assertEqual(balances["coins"], 10000)
+            self.assertEqual(balances["gems"], 0)
+
+    def test_shared_json_keeps_current_backend_url(self):
+        response = self.client.get("/Shared.json")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["BackendUrl"], "https://stumble-past-login.onrender.com")
+
+
+if __name__ == "__main__":
+    unittest.main()

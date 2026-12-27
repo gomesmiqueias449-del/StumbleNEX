@@ -40,6 +40,7 @@ ACCESS_TTL = int(os.environ.get("ACCESS_TTL_SECONDS", "3600"))
 REFRESH_TTL = int(os.environ.get("REFRESH_TTL_SECONDS", "2592000"))
 
 app = Flask(__name__)
+REVS_LOGIN_ONLY = os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1", "true", "yes"}
 
 # Shared.json servido por esta backend (o jogo busca via hook da lib).
 # Contém PhotonSettings.PhotonAppIdMappers com o AppId do Photon do dono
@@ -338,11 +339,13 @@ def legacy_user(row, device_id):
     # mantidas como extras (a lib nativa as lê pelo token; Newtonsoft ignora
     # extras no cliente Unity).
     _photon_jwt = make_photon_jwt(_stumble_id(row["id"], device_id), device_id, nick)
+    _coins_amount = 500 if REVS_LOGIN_ONLY else 10000
+    _gems_amount = 500 if REVS_LOGIN_ONLY else 0
     _balances = [
-        {"Amount": 10000, "Name": "coins", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "coins", "amount": 10000, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
-        {"Amount": 0, "Name": "gems", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "gems", "amount": 0, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
+        {"Amount": _coins_amount, "Name": "coins", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
+         "name": "coins", "amount": _coins_amount, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
+        {"Amount": _gems_amount, "Name": "gems", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
+         "name": "gems", "amount": _gems_amount, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
         {"Amount": 0, "Name": "remove_ads", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
          "name": "remove_ads", "amount": 0, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
     ]
@@ -1111,7 +1114,12 @@ def seed_tournament():
     except Exception:
         pass
 
-seed_tournament()
+if not REVS_LOGIN_ONLY:
+    seed_tournament()
+
+if REVS_LOGIN_ONLY:
+    from revs_login import create_revs_app
+    app = create_revs_app(app)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=PORT)
