@@ -89,6 +89,12 @@ def init_db():
       nick_hash INTEGER, provider TEXT NOT NULL, provider_key TEXT NOT NULL, email TEXT,
       password_hash TEXT, salt TEXT, device_id TEXT, created_at TEXT NOT NULL,
       UNIQUE(provider, provider_key));
+    CREATE TABLE IF NOT EXISTS battle_passes(user_id INTEGER PRIMARY KEY, pass_id INTEGER NOT NULL,
+      pass_tokens INTEGER NOT NULL DEFAULT 0, has_purchased INTEGER NOT NULL DEFAULT 0,
+      experience INTEGER NOT NULL DEFAULT 0, seconds_to_end INTEGER NOT NULL,
+      free_pass_rewards TEXT NOT NULL DEFAULT '[]', premium_pass_rewards TEXT NOT NULL DEFAULT '[]',
+      slots_claimed TEXT NOT NULL DEFAULT '[]', has_used_discount INTEGER NOT NULL DEFAULT 0,
+      xp_boosters TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS refresh_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
       device_id TEXT, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tournaments(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
@@ -156,6 +162,62 @@ def public_user(r):
             "nickNameHash": r["nick_hash"], "nickhashnumber": r["nick_hash"], "provider": r["provider"],
             "email": r["email"], "deviceId": r["device_id"], "createdAt": r["created_at"],
             "accountCreatedAt": r["created_at"]}
+
+def battle_pass_for_user(user_id):
+    """Return the persisted BattlePass in both 0.46 naming conventions.
+
+    The defaults preserve the existing login-only payload. State is kept
+    separate from balances and tournament tickets; no purchase is inferred.
+    """
+    row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
+    if row is None:
+        seconds = int(os.environ.get("BATTLE_PASS_SECONDS_TO_END", "904064"))
+        db().execute(
+            "INSERT INTO battle_passes(user_id,pass_id,pass_tokens,has_purchased,experience,seconds_to_end,updated_at) VALUES (?,?,?,?,?,?,?)",
+            (user_id, int(os.environ.get("BATTLE_PASS_ID", "72")), 0, 0, 0, seconds, now_iso()))
+        db().commit()
+        row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
+    free = json.loads(row["free_pass_rewards"] or "[]")
+    premium = json.loads(row["premium_pass_rewards"] or "[]")
+    claimed = json.loads(row["slots_claimed"] or "[]")
+    boosters = json.loads(row["xp_boosters"] or "[]")
+    return {
+        "PassID": row["pass_id"], "PassTokens": row["pass_tokens"],
+        "HasPurchased": bool(row["has_purchased"]),
+        "FreePassRewards": free, "PremiumPassRewards": premium,
+        "SecondsToEnd": max(0, row["seconds_to_end"]),
+        "freePassRewards": free, "premiumPassRewards": premium,
+        "passTokens": row["pass_tokens"], "hasPurchased": bool(row["has_purchased"]),
+        "passID": row["pass_id"], "secondsToEnd": max(0, row["seconds_to_end"]),
+        "experience": row["experience"], "slotsClaimed": claimed,
+        "hasUsedDiscount": bool(row["has_used_discount"]), "xpBoosters": boosters,
+    }
+
+def update_battle_pass_from_payload(user_id, payload):
+    """Persist only explicitly supplied, bounded progress fields.
+
+    This is not a purchase endpoint: premium ownership and reward claims are
+    never granted by this compatibility handler.
+    """
+    if not isinstance(payload, dict):
+        return
+    incoming = payload.get("BattlePass") or payload.get("battlePass")
+    if not isinstance(incoming, dict):
+        return
+    current = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
+    if current is None:
+        battle_pass_for_user(user_id)
+        current = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
+    raw_xp = incoming.get("experience", incoming.get("Experience"))
+    if raw_xp is None:
+        return
+    try:
+        xp = max(current["experience"], min(int(raw_xp), 2_000_000_000))
+    except (TypeError, ValueError):
+        return
+    db().execute("UPDATE battle_passes SET experience=?, updated_at=? WHERE user_id=?",
+                 (xp, now_iso(), user_id))
+    db().commit()
 
 def auth_response(row, device_id, is_new=False):
     acc = make_access(row["id"], device_id); ref = make_refresh(row["id"], device_id)
@@ -349,13 +411,7 @@ def legacy_user(row, device_id):
         {"Amount": 0, "Name": "remove_ads", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
          "name": "remove_ads", "amount": 0, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
     ]
-    _battle_pass = {
-        "PassID": 72, "PassTokens": 0, "HasPurchased": False,
-        "FreePassRewards": [], "PremiumPassRewards": [], "SecondsToEnd": 904064,
-        "freePassRewards": [], "premiumPassRewards": [], "passTokens": 0,
-        "hasPurchased": False, "passID": 72, "secondsToEnd": 904064,
-        "experience": 0, "slotsClaimed": [], "hasUsedDiscount": False, "xpBoosters": [],
-    }
+    _battle_pass = battle_pass_for_user(row["id"])
     # Sem campo "color": COLOR1 não existe no Shared.json (0 ocorrências) e
     # o cliente travava em "Entrando..." logo após /user/inventory/selection.
     _equipped = {"skin": "SKIN1", "animation": "animation1",
@@ -556,6 +612,7 @@ def legacy_user_update():
     row, device_id = _resolve_legacy_user(payload)
     app.logger.info("user-update authenticated_user=%s payload_keys=%s", bool(row), sorted(payload.keys()))
     if row is not None:
+        update_battle_pass_from_payload(row["id"], payload)
         user = legacy_user(row, device_id or row["device_id"] or "")
         return jsonify({"success": True, "User": user, "user": user})
     return jsonify({"success": True})
@@ -647,7 +704,8 @@ def user_get():
     row = db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
     if not row: return err(404, "User not found.", "user_not_found", 404)
     out = public_user(row); d = request.get_json(silent=True) or {}
-    out.update({"lastUpdate": d.get("lastUpdate"), "lastSynch": now_iso(), "quests": [], "tiles": [], "layouts": []})
+    out.update({"lastUpdate": d.get("lastUpdate"), "lastSynch": now_iso(), "quests": [], "tiles": [], "layouts": [],
+                "BattlePass": battle_pass_for_user(row["id"]), "battlePass": battle_pass_for_user(row["id"])})
     return jsonify(out)
 
 @app.route("/api/v1/userChangeNick", methods=["POST"])

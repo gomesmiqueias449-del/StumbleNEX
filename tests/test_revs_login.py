@@ -74,6 +74,37 @@ class RevsLoginTests(unittest.TestCase):
         payload = response.get_json()
         self.assertEqual(payload["BackendUrl"], "https://stumble-past-login.onrender.com")
 
+    def test_battle_pass_progress_persists_without_granting_purchase(self):
+        device_id = f"revs-bp-{secrets.token_hex(8)}"
+        with patch.object(backend, "REVS_LOGIN_ONLY", True):
+            login = self.client.post("/user/login", json={"DeviceId": device_id})
+            self.assertEqual(login.status_code, 200)
+            first = login.get_json()
+            self.assertEqual(first["User"]["BattlePass"]["experience"], 0)
+            self.assertFalse(first["User"]["BattlePass"]["HasPurchased"])
+
+            update = self.client.post(
+                "/user/update",
+                json={"BattlePass": {"experience": 125, "HasPurchased": True}},
+                headers={"Authorization": f"Bearer {first['User']['Token']}"},
+            )
+            self.assertEqual(update.status_code, 200)
+            updated = update.get_json()["User"]["BattlePass"]
+            self.assertEqual(updated["experience"], 125)
+            self.assertFalse(updated["HasPurchased"])
+
+            again = self.client.post("/user/login", json={"DeviceId": device_id})
+            self.assertEqual(again.status_code, 200)
+            self.assertEqual(again.get_json()["User"]["BattlePass"]["experience"], 125)
+
+            user_get = self.client.post(
+                "/api/v1/userGet",
+                json={},
+                headers={"Authorization": f"Bearer {first['User']['Token']}"},
+            )
+            self.assertEqual(user_get.status_code, 200)
+            self.assertEqual(user_get.get_json()["BattlePass"]["experience"], 125)
+
 
 if __name__ == "__main__":
     unittest.main()
