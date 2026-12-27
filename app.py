@@ -424,7 +424,13 @@ def legacy_login():
     user = legacy_user(row, device_id)
     # Mesmo token embutido no User (contrato 0.46) e no topo (lib nativa).
     photon_jwt = user["PhotonJwt"]
-    return jsonify({"User": user, "PhotonJwt": photon_jwt, "equippedCosmetics": user["equippedCosmetics"]})
+    # O HandleResponse do APK 0.46 só desserializa o User se a resposta
+    # COMEÇAR com '{"User":' (StartsWith) e contiver '"PhotonJwt"'. O jsonify
+    # do Flask ordena as chaves (sort_keys) e emitia '{"PhotonJwt":...' primeiro,
+    # fazendo o cliente descartar o User e travar em "Entrando...". Serializar
+    # manualmente com User primeiro, sem ordenação.
+    _payload = {"User": user, "PhotonJwt": photon_jwt, "equippedCosmetics": user["equippedCosmetics"]}
+    return Response(json.dumps(_payload, separators=(",", ":")), mimetype="application/json")
 
 @app.route("/user/inventory/selection", methods=["POST"])
 def legacy_inventory_selection():
