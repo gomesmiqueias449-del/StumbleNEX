@@ -691,6 +691,7 @@ def health():
         "POST /api/v1/gameSessionCreate","POST /api/v1/gameSessionSetResult","GET /oauth2/auth",
         "GET /painel/","GET/POST/DELETE /admin/api/tournaments"]})
 
+init_db()  # roda também sob gunicorn (Render), não só no __main__
+
 if __name__ == "__main__":
-    init_db()
     app.run(host="0.0.0.0", port=PORT)
