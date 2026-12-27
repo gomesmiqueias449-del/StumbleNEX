@@ -475,6 +475,81 @@ def legacy_inventory_selection():
     return jsonify({"success": True, "selection": cosmetics, "Selection": cosmetics,
                     "equippedCosmetics": cosmetics, "inventory": inventory})
 
+def _resolve_legacy_user(payload=None):
+    """Resolve o usuario das rotas legadas do lobby (/usersettings etc.)
+    pelo token do /user/login (bearer), pelo deviceId do corpo/cabecalho
+    ou pelo userId numerico. Mesmo criterio da selection: sem sessao
+    Backbone, porque o cliente chama essas rotas logo apos o login legado."""
+    payload = payload if isinstance(payload, dict) else {}
+    auth = bearer()
+    nested = payload.get("User") if isinstance(payload.get("User"), dict) else {}
+    row = db().execute("SELECT * FROM users WHERE id=?", (auth["sub"],)).fetchone() if auth else None
+    if row is not None:
+        return row, (auth or {}).get("deviceId") or row["device_id"] or ""
+    device_id = (payload.get("DeviceId") or payload.get("deviceId")
+                 or nested.get("DeviceId") or nested.get("deviceId")
+                 or request.headers.get("X-Device-Id") or request.args.get("deviceId"))
+    if device_id:
+        key = hashlib.sha256(str(device_id).encode()).hexdigest()
+        row = db().execute("SELECT * FROM users WHERE provider='device' AND provider_key=?", (key,)).fetchone()
+        if row is not None:
+            return row, str(device_id)
+    user_id = (payload.get("userId") or payload.get("userID") or payload.get("UserId")
+               or payload.get("id") or nested.get("id") or nested.get("Id")
+               or request.args.get("userId"))
+    if str(user_id or "").isdigit():
+        row = db().execute("SELECT * FROM users WHERE id=?", (int(user_id),)).fetchone()
+        if row is not None:
+            return row, row["device_id"] or ""
+    return None, str(device_id or "")
+
+@app.route("/usersettings", methods=["GET", "POST"])
+def legacy_user_settings():
+    # Contrato APK 0.46: UserSettingsResponse (4 booleans). Antes: 404 logo
+    # apos o login (16:14:03Z), etapa inicial do fluxo de lobby.
+    payload = request.get_json(silent=True) or {}
+    row, _dev = _resolve_legacy_user(payload)
+    app.logger.info("usersettings authenticated_user=%s", bool(row))
+    return jsonify({
+        "FriendIsOnlinePush": True,
+        "InvitedToPartyPush": True,
+        "PartyInviteToastNotification": True,
+        "PartyInviteInGameToastNotification": True,
+    })
+
+@app.route("/social/interactions", methods=["GET", "POST"])
+def legacy_social_interactions():
+    # Contrato APK 0.46: SocialInteractionResponse {Friends, FriendRequests,
+    # PartyInvites} (List<FriendDataResponse>/List<PartyInviteResponse>).
+    # Antes: 404 repetido no lobby (16:14:08Z em diante).
+    payload = request.get_json(silent=True) or {}
+    row, _dev = _resolve_legacy_user(payload)
+    app.logger.info("social-interactions authenticated_user=%s", bool(row))
+    return jsonify({"Friends": [], "FriendRequests": [], "PartyInvites": []})
+
+@app.route("/news/getall", methods=["GET", "POST"])
+def legacy_news_getall():
+    # Contrato APK 0.46: List<NewsItem> (array JSON raiz). Antes: 404 no lobby.
+    payload = request.get_json(silent=True) or {}
+    row, _dev = _resolve_legacy_user(payload)
+    app.logger.info("news-getall authenticated_user=%s", bool(row))
+    return jsonify([])
+
+@app.route("/user/update", methods=["POST"])
+def legacy_user_update():
+    # Cliente chama no lobby (16:15:50Z, 404). Sem modelo tipado confirmado
+    # no dump para o retorno: ecoa o User legado atualizado quando houver
+    # usuario resolvido (mesmo padrao de sucesso do /user/login), senao ok.
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    row, device_id = _resolve_legacy_user(payload)
+    app.logger.info("user-update authenticated_user=%s payload_keys=%s", bool(row), sorted(payload.keys()))
+    if row is not None:
+        user = legacy_user(row, device_id or row["device_id"] or "")
+        return jsonify({"success": True, "User": user, "user": user})
+    return jsonify({"success": True})
+
 def _verify_photon_common():
     """Validação customizada do Photon (igual à VerifyPhoton das backends públicas).
     O Photon chama a URL configurada no dashboard via GET com parâmetros na query
