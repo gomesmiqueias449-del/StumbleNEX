@@ -348,20 +348,43 @@ def legacy_login():
     return jsonify({"User": user, "PhotonJwt": photon_jwt, "equippedCosmetics": user["equippedCosmetics"]})
 
 def _verify_photon_common():
-    """Validação customizada do Photon (igual à VerifyPhoton das backends públicas):
-    lê o JWT do header Authorization e confere stumbleId/deviceId/username."""
+    """Validação customizada do Photon (igual à VerifyPhoton das backends públicas).
+    O Photon chama a URL configurada no dashboard via GET com parâmetros na query
+    string (padrão) ou POST com o AuthPostData do cliente. Aceitamos todas as formas:
+    header Authorization, query string, JSON, formulário e corpo cru; o JWT é
+    procurado em qualquer campo que o contenha (token/PhotonJwt/jwt/UserId/...)."""
+    def _extract(obj):
+        if isinstance(obj, dict):
+            for k in ("token", "Token", "PhotonJwt", "photonJwt", "jwt", "Jwt", "JWT",
+                      "UserId", "userId", "userid", "auth", "Auth", "accessToken", "AccessToken"):
+                v = obj.get(k)
+                if v and "." in str(v):
+                    return str(v).strip()
+            for v in obj.values():
+                r = _extract(v)
+                if r:
+                    return r
+        elif isinstance(obj, str) and "." in obj:
+            return obj.strip()
+        return ""
+
     token = (request.headers.get("Authorization") or "").strip()
     if token.lower().startswith("bearer "):
         token = token[7:].strip()
-    # o hook da lib também pode mandar o token no corpo (authPostData)
+    if not (token and token.count(".") == 2):
+        token = _extract(request.args) or _extract(request.form)
+    if not (token and token.count(".") == 2):
+        token = _extract(request.get_json(silent=True) or {})
+    if not (token and token.count(".") == 2):
+        try:
+            token = _extract((request.get_data(cache=True, as_text=True) or "").strip())
+        except Exception:
+            token = ""
     if not token:
-        d = request.get_json(silent=True) or {}
-        token = str(d.get("token") or d.get("PhotonJwt") or d.get("jwt") or "").strip()
-    if not token:
-        return jsonify({"ResultCode": -1, "Message": "Authorization header missing"})
+        return jsonify({"ResultCode": 3, "Message": "Invalid parameters."})
     decoded = verify_photon_jwt(token)
     if not decoded:
-        return jsonify({"ResultCode": -1, "Message": "Invalid token"})
+        return jsonify({"ResultCode": 2, "Message": "Authentication failed. Wrong credentials."})
     row = db().execute("SELECT * FROM users WHERE device_id=?", (decoded.get("deviceId"),)).fetchone()
     if row is None:
         # aceita pelo payload mesmo sem usuário local (device ainda não logou aqui)
@@ -369,14 +392,14 @@ def _verify_photon_common():
     user = legacy_user(row, decoded.get("deviceId") or row["device_id"])
     if (decoded.get("stumbleId") != user["stumbleId"] or decoded.get("deviceId") != user["deviceId"]
             or decoded.get("username") != user["username"]):
-        return jsonify({"ResultCode": -1, "Message": "Token validation failed"})
+        return jsonify({"ResultCode": 2, "Message": "Authentication failed. Wrong credentials."})
     return jsonify({"ResultCode": 1, "UserId": token})
 
-@app.route("/photon/auth", methods=["POST"])
+@app.route("/photon/auth", methods=["GET", "POST"])
 def photon_auth():
     return _verify_photon_common()
 
-@app.route("/login", methods=["POST"])
+@app.route("/login", methods=["GET", "POST"])
 def login_alias():
     # alias usado por algumas builds (LOGIN FIX das backends públicas)
     return _verify_photon_common()
