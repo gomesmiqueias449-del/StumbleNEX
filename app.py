@@ -378,6 +378,29 @@ def legacy_login():
     photon_jwt = make_photon_jwt(user["stumbleId"], device_id, user["username"])
     return jsonify({"User": user, "PhotonJwt": photon_jwt, "equippedCosmetics": user["equippedCosmetics"]})
 
+@app.route("/user/inventory/selection", methods=["POST"])
+def legacy_inventory_selection():
+    """Compatibility response for the v0.46 startup inventory selection call."""
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    auth = bearer()
+    row = db().execute("SELECT * FROM users WHERE id=?", (auth["sub"],)).fetchone() if auth else None
+    if row:
+        user = legacy_user(row, auth.get("deviceId") or row["device_id"] or "")
+        cosmetics = dict(user["equippedCosmetics"])
+        inventory = user["inventory"]
+    else:
+        cosmetics = {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1",
+                     "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi",
+                     "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""}
+        inventory = []
+    incoming = payload.get("equippedCosmetics") or payload.get("selection")
+    if isinstance(incoming, dict):
+        cosmetics.update({k: v for k, v in incoming.items() if k in cosmetics and isinstance(v, str)})
+    return jsonify({"success": True, "selection": cosmetics, "Selection": cosmetics,
+                    "equippedCosmetics": cosmetics, "inventory": inventory})
+
 def _verify_photon_common():
     """Validação customizada do Photon (igual à VerifyPhoton das backends públicas).
     O Photon chama a URL configurada no dashboard via GET com parâmetros na query
