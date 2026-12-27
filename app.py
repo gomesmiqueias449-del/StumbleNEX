@@ -240,7 +240,7 @@ def legacy_user(row, device_id):
         "_id": hashlib.sha256(f"oid:{row['id']}".encode()).hexdigest()[:24],
         "id": row["id"], "deviceId": device_id,
         "stumbleId": _stumble_id(row["id"], device_id),
-        "username": nick, "country": "BR", "region": "SA",
+        "username": nick, "country": "BR", "region": "EU",
         "token": _legacy_token(row["id"], device_id),
         "version": "0.99", "createdAt": created, "lastLogin": created,
         "newsVersion": 0, "skillRating": 0, "experience": 0, "crowns": 0,
