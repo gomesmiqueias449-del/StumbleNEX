@@ -41,7 +41,20 @@ REFRESH_TTL = int(os.environ.get("REFRESH_TTL_SECONDS", "2592000"))
 
 app = Flask(__name__)
 
-# Todos os mapas do jogo (levelIds). O cliente resolve por LevelManager.GetLevel(levelID);
+# Shared.json servido por esta backend (o jogo busca via hook da lib).
+# Contém PhotonSettings.PhotonAppIdMappers com o AppId do Photon do dono
+# (38243ef8-cd92-46b6-b3d1-e27a6a34959b) e a lista PhotonRegions completa.
+_SHARED_PATH = os.path.join(os.path.dirname(__file__), "Shared.json")
+
+@app.route("/Shared.json", methods=["GET"])
+def shared_json():
+    try:
+        with open(_SHARED_PATH, "rb") as f:
+            return Response(f.read(), mimetype="application/json")
+    except Exception:
+        return jsonify({"error": "Shared.json indisponivel"}), 404
+
+# Todos os mapas do jogo (LevelManager.GetLevel(levelID);
 # o torneio clássico usa overrideLevelIds com esta lista inteira (sem exclude).
 ALL_MAPS = [
     "BouncyBlockDash","BlockDash","BumperBlockDash","CannonBlockDash","LaserDash","SpinnerDash",
