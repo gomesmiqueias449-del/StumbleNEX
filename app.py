@@ -346,7 +346,9 @@ def legacy_user(row, device_id):
         "hasPurchased": False, "passID": 72, "secondsToEnd": 904064,
         "experience": 0, "slotsClaimed": [], "hasUsedDiscount": False, "xpBoosters": [],
     }
-    _equipped = {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1",
+    # Sem campo "color": COLOR1 não existe no Shared.json (0 ocorrências) e
+    # o cliente travava em "Entrando..." logo após /user/inventory/selection.
+    _equipped = {"skin": "SKIN1", "animation": "animation1",
                  "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi",
                  "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""}
     return {
@@ -451,16 +453,19 @@ def legacy_inventory_selection():
         # CONFIG_VERSION/803 não existe no Shared.json. Lista vazia é segura.
         inventory = []
     else:
-        cosmetics = {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1",
+        cosmetics = {"skin": "SKIN1", "animation": "animation1",
                      "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi",
                      "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""}
         inventory = []
     incoming = (payload.get("equippedCosmetics") or payload.get("selection") or
                 payload.get("Selection") or nested.get("equippedCosmetics"))
     if isinstance(incoming, dict):
-        cosmetics.update({k: v for k, v in incoming.items() if k in cosmetics and isinstance(v, str)})
+        cosmetics.update({k: v for k, v in incoming.items()
+                          if k in cosmetics and k != "color" and isinstance(v, str)})
     else:
-        cosmetics.update({k: v for k, v in payload.items() if k in cosmetics and isinstance(v, str)})
+        cosmetics.update({k: v for k, v in payload.items()
+                          if k in cosmetics and k != "color" and isinstance(v, str)})
+    cosmetics.pop("color", None)
     return jsonify({"success": True, "selection": cosmetics, "Selection": cosmetics,
                     "equippedCosmetics": cosmetics, "inventory": inventory})
 
