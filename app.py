@@ -385,19 +385,35 @@ def legacy_inventory_selection():
     if not isinstance(payload, dict):
         payload = {}
     auth = bearer()
+    nested = payload.get("User") if isinstance(payload.get("User"), dict) else {}
     row = db().execute("SELECT * FROM users WHERE id=?", (auth["sub"],)).fetchone() if auth else None
+    device_id = (payload.get("DeviceId") or payload.get("deviceId") or
+                 nested.get("DeviceId") or nested.get("deviceId") or request.headers.get("X-Device-Id"))
+    if row is None and device_id:
+        key = hashlib.sha256(str(device_id).encode()).hexdigest()
+        row = db().execute("SELECT * FROM users WHERE provider='device' AND provider_key=?", (key,)).fetchone()
+    if row is None:
+        user_id = payload.get("userId") or payload.get("userID") or payload.get("UserId") or nested.get("id")
+        if str(user_id or "").isdigit():
+            row = db().execute("SELECT * FROM users WHERE id=?", (int(user_id),)).fetchone()
+    app.logger.info("inventory-selection authenticated_user=%s payload_keys=%s nested_user_keys=%s",
+                    bool(row), sorted(payload.keys()), sorted(nested.keys()))
     if row:
-        user = legacy_user(row, auth.get("deviceId") or row["device_id"] or "")
+        user = legacy_user(row, (auth or {}).get("deviceId") or row["device_id"] or "")
         cosmetics = dict(user["equippedCosmetics"])
         inventory = user["inventory"]
     else:
         cosmetics = {"skin": "SKIN1", "color": "COLOR1", "animation": "animation1",
                      "footsteps": "footsteps_smoke", "emote1": "emote_cry", "emote2": "emote_hi",
                      "emote3": "emote_gg", "emote4": "emote_haha", "actionEmote1": ""}
-        inventory = []
-    incoming = payload.get("equippedCosmetics") or payload.get("selection")
+        inventory = [{"userId": 0, "itemId": 803, "itemType": "DUPLICATE_BANK",
+                      "item": "CONFIG_VERSION", "amount": 3}]
+    incoming = (payload.get("equippedCosmetics") or payload.get("selection") or
+                payload.get("Selection") or nested.get("equippedCosmetics"))
     if isinstance(incoming, dict):
         cosmetics.update({k: v for k, v in incoming.items() if k in cosmetics and isinstance(v, str)})
+    else:
+        cosmetics.update({k: v for k, v in payload.items() if k in cosmetics and isinstance(v, str)})
     return jsonify({"success": True, "selection": cosmetics, "Selection": cosmetics,
                     "equippedCosmetics": cosmetics, "inventory": inventory})
 
