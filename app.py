@@ -154,9 +154,15 @@ def auth_response(row, device_id, is_new=False):
     acc = make_access(row["id"], device_id); ref = make_refresh(row["id"], device_id)
     exp = datetime.fromtimestamp(acc["exp"], timezone.utc).isoformat().replace("+00:00","Z")
     tok = json.dumps(acc)
+    # PhotonJwt (HS256, mesmo formato do login legado): o cliente usa esse
+    # token no AuthenticationValues do Photon (Custom Auth). Sem ele, a
+    # conexão Photon é recusada e a partida não inicia.
+    _dev = device_id or row["device_id"] or ""
+    _photon_jwt = make_photon_jwt(_stumble_id(row["id"], _dev), _dev, row["nick"])
     return {"userId": row["id"], "userID": row["id"], "accessToken": tok, "AccessToken": tok,
             "refreshToken": ref, "RefreshToken": ref, "expireAt": exp, "expiresIn": ACCESS_TTL,
             "expires_in": ACCESS_TTL, "deviceId": device_id, "DeviceId": device_id,
+            "PhotonJwt": _photon_jwt, "photonJwt": _photon_jwt,
             "nick": row["nick"], "nickName": row["nick"], "nickNameHash": row["nick_hash"],
             "isNewUser": is_new, "createNewUser": is_new, "user": public_user(row), "userData": public_user(row)}
 
