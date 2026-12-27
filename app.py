@@ -195,8 +195,27 @@ def validate_provider(data):
     if p in ("anonym", "anonymous"):
         uid = str(params.get("uniqueId") or data.get("uniqueId") or "")
         if not (64 <= len(uid) <= 450):
+            # Sem uniqueId longo, mas com deviceId: login de dispositivo do jogo.
+            _dev = str(params.get("deviceId") or params.get("DeviceId")
+                       or data.get("deviceId") or data.get("DeviceId") or uid or "")
+            if _dev:
+                return "device", hashlib.sha256(_dev.encode()).hexdigest(), None, None
             raise ValueError("For anonym login 'uniqueId' must be between 64 and 450 characters.")
         return "anonym", uid, None, None
+    # Login de dispositivo do jogo oficial (Nex): provider pode vir como
+    # "device"/"Device"/"deviceId" etc. e a credencial em uniqueId/deviceId.
+    # Sem aceitar isso, o jogo fica preso esperando na tela de login.
+    if p in ("device", "deviceid", "android", "guest"):
+        uid = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
+                  or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+        if uid:
+            return "device", hashlib.sha256(uid.encode()).hexdigest(), None, None
+    # Fallback: qualquer provider desconhecido com uniqueId/deviceId presente
+    # (o jogo oficial manda o id do aparelho nesses campos).
+    _uid = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
+               or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+    if _uid and p not in ("email",):
+        return "device", hashlib.sha256(_uid.encode()).hexdigest(), None, None
     if p == "email":
         email = str(params.get("email") or data.get("email") or "").strip().lower()
         password = str(params.get("password") or data.get("password") or "")
