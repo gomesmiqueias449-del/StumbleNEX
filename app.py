@@ -1752,7 +1752,10 @@ document.getElementById('imageUrl').addEventListener('input',previewImage);local
 
 @app.route("/painel/", methods=["GET"])
 @app.route("/painel", methods=["GET"])
-def panel(): return Response(PANEL_HTML, mimetype="text/html")
+def panel():
+    if not LOGIN_ONLY:
+        seed_tournament()
+    return Response(PANEL_HTML, mimetype="text/html")
 
 @app.route("/health", methods=["GET"])
 def health():
@@ -1802,24 +1805,31 @@ wheel.register(app, sys.modules[__name__], _shared_path())
 match.register(app, sys.modules[__name__], _shared_path())
 
 def seed_tournament():
-    """Garante o torneio clássico na lista: se a tabela estiver vazia (ex.: deploy
-    novo no Render free, que apaga o data.db), cria um torneio Running com todos
-    os mapas. Não duplica se já existir algum torneio."""
+    """Garante um Torneio Clássico se ele ainda não existir na Backbone.
+
+    Outros torneios não impedem a criação; um clássico existente nunca é
+    atualizado nem duplicado por este seed.
+    """
     if LOGIN_ONLY:
         return  # login nao cria torneio; isso e da Backbone
     try:
         with app.app_context():
-            total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
-            if total:
+            conn = db()
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT id FROM tournaments WHERE lower(trim(name))=lower(?) LIMIT 1",
+                ("Torneio Clássico",)).fetchone()
+            if existing:
+                conn.commit()
                 return
             data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5)
             start = now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
-            db().execute(
+            conn.execute(
                 "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 ("Torneio Clássico", 0, 5, json.dumps(data), start, start, start, start, 0, 1, 1, 5, 1, 1, now_iso()))
-            db().commit()
+            conn.commit()
     except Exception:
-        pass
+        app.logger.exception("Falha ao garantir Torneio Clássico na Backbone")
 
 if not REVS_LOGIN_ONLY:
     seed_tournament()
