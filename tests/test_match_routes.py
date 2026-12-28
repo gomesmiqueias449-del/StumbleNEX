@@ -135,19 +135,18 @@ class MatchRouteTests(unittest.TestCase):
         self.assertIn("Rewards", response)
         self.assertIn("skillRating", response["Rewards"])
 
-    def test_block_dash_event_round_pays_gems_only(self):
+    def test_removed_block_dash_event_cannot_grant_gems(self):
         user, headers = self._login()
         before = {b["Name"]: b["Amount"] for b in user["Balances"]}["gems"]
         response = self.client.post("/round/eventfinish/v3/SA/73ce7592-a817-42ff-8e4a-660418a96536/t/"
                                     "EventoBlockDash1v1SA", json={"Round": 1}, headers=headers)
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
-        # RoundRewards (250) + WinnerRewards (250) do EventoBlockDash1v1SA.
-        self.assertEqual(data["Rewards"]["Gems"], 500)
-        self.assertEqual(data["Rewards"]["XP"], 0)
-        self.assertEqual(data["Rewards"]["TROPHIES"], 0)
-        after = {b["Name"]: b["Amount"] for b in data["User"]["Balances"]}["gems"]
-        self.assertEqual(after, before + 500)
+        self.assertEqual(data["Rewards"]["Gems"], 0)
+        with patch.object(backend, "REVS_LOGIN_ONLY", True):
+            relogin = self.client.post("/user/login", json={"DeviceId": user["DeviceId"], "nickName": "Mapa"})
+        after = {b["Name"]: b["Amount"] for b in relogin.get_json()["User"]["Balances"]}["gems"]
+        self.assertEqual(after, before)
 
     def test_custom_party_round_does_not_progress(self):
         user, headers = self._login()

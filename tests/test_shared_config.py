@@ -64,17 +64,11 @@ class SharedConfigSplitTests(unittest.TestCase):
         allowed = {row["LevelID"] for row in LOGIN["RoundLevels_v2"] if "android" in row["Platforms"]}
         self.assertTrue(set(event["EventRounds"][0]["RandomLevels"]).issubset(allowed))
 
-    def test_login_has_block_dash_1v1_gem_only_event(self):
-        events = [e for e in LOGIN["GameEvents"] if e["Id"] == "EventoBlockDash1v1SA"]
-        self.assertEqual(len(events), 1)
-        event = events[0]
-        self.assertTrue(event["Visible"])
-        self.assertTrue(event["ActiveOnRuntime"])
-        self.assertEqual(event["Players"], 2)
-        self.assertEqual(event["EventRounds"][0]["RandomLevels"], ["level19_block"])
-        rewards = event["WinnerRewards"]["Rewards"] + event["EventRounds"][0]["RoundRewards"]
-        self.assertTrue(rewards)
-        self.assertTrue(all(r["TypeInfo"] == "gems" for r in rewards))
+    def test_login_does_not_expose_block_dash_1v1_event(self):
+        event_ids = {e["Id"] for e in LOGIN["GameEvents"]}
+        self.assertNotIn("EventoBlockDash1v1SA", event_ids)
+        self.assertIn("EventoLancamentoSA", event_ids)
+        self.assertIn("EventoPartidaRapidaSA", event_ids)
 
     def test_login_does_not_expose_removed_custom_pass_rewards(self):
         self.assertEqual(LOGIN["BattlePass"]["FeaturedRewards"], [])
