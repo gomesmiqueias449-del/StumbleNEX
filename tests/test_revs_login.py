@@ -97,6 +97,14 @@ class RevsLoginTests(unittest.TestCase):
         events = payload.get("GameEvents") or []
         self.assertTrue(any(e.get("Id") == "EventoLancamentoSA" and e.get("Visible") and e.get("ActiveOnRuntime") for e in events))
 
+    def test_game_event_join_is_available_in_login_only_mode(self):
+        response = self.client.post("/game-events/join/", json={"eventId": "EventoLancamentoSA"})
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["joined"])
+        self.assertEqual(payload["eventId"], "EventoLancamentoSA")
+
     def test_battle_pass_progress_persists_without_granting_purchase(self):
         device_id = f"revs-bp-{secrets.token_hex(8)}"
         with patch.object(backend, "REVS_LOGIN_ONLY", True):

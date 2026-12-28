@@ -736,6 +736,27 @@ def legacy_news_getall():
     app.logger.info("news-getall authenticated_user=%s", bool(row))
     return jsonify([])
 
+@app.route("/game-events/join/", methods=["POST"])
+@app.route("/game-events/join", methods=["POST"])
+def legacy_game_event_join():
+    """Confirma adesão ao evento antes de o cliente abrir a partida Photon.
+
+    O cliente 0.46 fica na tela de seleção de mapas quando esta chamada
+    responde 404. Esta rota confirma apenas o estado de adesão; não cria
+    salas nem substitui o fluxo Photon Realtime/Quantum.
+    """
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    row, _dev = _resolve_legacy_user(payload)
+    event_id = (payload.get("eventId") or payload.get("gameEventId") or
+                payload.get("GameEventId") or payload.get("id") or
+                payload.get("Id") or "EventoLancamentoSA")
+    app.logger.info("game-event-join event=%s authenticated_user=%s", event_id, bool(row))
+    return jsonify({"success": True, "joined": True, "isJoined": True,
+                    "eventId": event_id, "gameEventId": event_id,
+                    "userId": row["id"] if row else 0})
+
 @app.route("/user/update", methods=["POST"])
 def legacy_user_update():
     # Cliente chama no lobby (16:15:50Z, 404). Sem modelo tipado confirmado
@@ -1553,7 +1574,8 @@ def health():
     login_routes = [
         "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userLoginExternal","POST /api/v1/userConnect",
         "POST /api/v1/refreshAccessToken","POST /api/v1/userGet","POST /api/v1/userChangeNick","POST /api/v1/userReport",
-        "GET /oauth2/auth","POST /user/login","GET /hash","GET /Shared.json"]
+        "GET /oauth2/auth","POST /user/login","POST /game-events/join","POST /game-events/join/",
+        "GET /hash","GET /Shared.json"]
     backbone_routes = [
         "POST /api/v2/tournamentGetList","POST /api/v2/tournamentGetData","POST /api/v2/tournamentPartyCreateInvite",
         "POST /api/v1/tournamentGetScores","POST /api/v1/tournamentGetMatches","POST /api/v1/tournamentGetMatchesByIds",

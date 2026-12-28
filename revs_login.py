@@ -22,6 +22,8 @@ LOGIN_ROUTE_RULES = frozenset({
     "/usersettings",
     "/social/interactions",
     "/news/getall",
+    "/game-events/join",
+    "/game-events/join/",
     "/user/update",
     "/oauth2/auth",
     # Custom Auth do Photon: a URL do painel e unica. Se ela apontar para
