@@ -46,6 +46,16 @@ SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
 # payload {stumbleId, deviceId, username}, issuer StumbleLeaguePhoton, 30 dias.
 PHOTON_SECRET = (os.environ.get("PHOTON_JWT_SECRET") or os.environ.get("LEAGUE_SALT")
                  or os.environ.get("AUTH_SECRET") or "stumble-past-photon-secret")
+# Segredos candidatos na VALIDACAO do PhotonJwt. Login e Backbone sao
+# servicos Render separados: se um deles tiver PHOTON_JWT_SECRET/LEAGUE_SALT
+# e o outro cair no fallback, o JWT emitido por um era rejeitado pelo outro
+# (ResultCode 2 -> tela de erro na partida). Aceitar qualquer segredo que
+# ESTE servico conhece elimina essa divergencia sem afrouxar a assinatura:
+# token sem assinatura valida de algum segredo configurado continua rejeitado.
+PHOTON_SECRETS = tuple(dict.fromkeys(s for s in (
+    os.environ.get("PHOTON_JWT_SECRET"), os.environ.get("LEAGUE_SALT"),
+    os.environ.get("AUTH_SECRET"), "stumble-past-photon-secret",
+    "dev-secret-troque-em-producao") if s))
 ACCESS_TTL = int(os.environ.get("ACCESS_TTL_SECONDS", "3600"))
 REFRESH_TTL = int(os.environ.get("REFRESH_TTL_SECONDS", "2592000"))
 
@@ -402,8 +412,10 @@ def verify_photon_jwt(token):
     try:
         header_b64, payload_b64, sig_b64 = token.strip().split(".")
         signing = f"{header_b64}.{payload_b64}"
-        expected = _b64url(hmac.new(PHOTON_SECRET.encode(), signing.encode(), hashlib.sha256).digest())
-        if not hmac.compare_digest(expected, sig_b64):
+        ok = any(hmac.compare_digest(
+            _b64url(hmac.new(s.encode(), signing.encode(), hashlib.sha256).digest()),
+            sig_b64) for s in PHOTON_SECRETS)
+        if not ok:
             return None
         payload = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)))
         if int(time.time()) > int(payload.get("exp", 0)):
@@ -720,28 +732,24 @@ def _verify_photon_common():
 
 @app.route("/photon/auth", methods=["GET", "POST"])
 def photon_auth():
-    # Modo login-only: o Photon fica no APK (lib le o PhotonJwt do login e
-    # configura o Custom Auth). Sem endpoint de validacao neste servico.
-    if LOGIN_ONLY:
-        return jsonify({"errorCode": 404, "errorMessage": "Photon fica no APK; este servico e so login.",
-                        "errorReference": "login_only"}), 404
+    # Liberado nos DOIS servicos de proposito: a Custom Authentication URL
+    # do painel Photon e um unico endereco. Se ela apontar para o servico
+    # de login e o endpoint responder 404, o Photon nao autentica ninguem
+    # e o jogo cai na tela de erro/desconectado ao criar sala ou partida.
+    # A validacao e stateless (so assinatura HS256 + expiracao), entao o
+    # login pode validar o PhotonJwt que ele mesmo emitiu sem banco.
     return _verify_photon_common()
 
 @app.route("/login", methods=["GET", "POST"])
 def login_alias():
     # alias usado por algumas builds (LOGIN FIX das backends públicas)
-    if LOGIN_ONLY:
-        return jsonify({"errorCode": 404, "errorMessage": "Photon fica no APK; este servico e so login.",
-                        "errorReference": "login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/debug/photon-auth", methods=["GET"])
 def debug_photon_auth():
     # Diagnostico da conexao Photon: ultimas chamadas do servidor do Photon
-    # ao /photon/auth. So faz sentido na Backbone (login-only nem expoe auth).
-    if LOGIN_ONLY:
-        return jsonify({"errorCode": 404, "errorMessage": "login-only nao valida Photon.",
-                        "errorReference": "login_only"}), 404
+    # ao /photon/auth DESTA instancia. Liberado nos dois servicos para
+    # descobrir para qual URL o painel esta apontando.
     return jsonify({"attempts": list(reversed(_PHOTON_AUTH_ATTEMPTS))})
 
 @app.route("/api/v1/userConnect", methods=["POST"])

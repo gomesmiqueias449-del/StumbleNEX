@@ -121,6 +121,27 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["deviceId"], "test-device-cross-001")
 
+    def test_photon_auth_works_in_login_only_mode(self):
+        # Regressao da tela de erro/desconectado: o servico de login
+        # (SERVICE_ROLE=login) respondia 404 no /photon/auth. Se a Custom
+        # Authentication URL do painel Photon apontar para o login, o
+        # Photon nao autentica ninguem e a partida/sala nunca abre.
+        # O endpoint precisa validar tambem no modo login-only.
+        login = self.client.post("/user/login", json={"DeviceId": "test-device-loginonly-001"})
+        self.assertEqual(login.status_code, 200)
+        jwt = login.get_json()["User"]["PhotonJwt"]
+        original = backend.LOGIN_ONLY
+        backend.LOGIN_ONLY = True
+        try:
+            response = self.client.get("/photon/auth", query_string={"jwt": jwt})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()["ResultCode"], 1)
+            debug = self.client.get("/debug/photon-auth")
+            self.assertEqual(debug.status_code, 200)
+            self.assertIn("attempts", debug.get_json())
+        finally:
+            backend.LOGIN_ONLY = original
+
 
 if __name__ == "__main__":
     unittest.main()
