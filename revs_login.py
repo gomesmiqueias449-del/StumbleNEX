@@ -23,8 +23,6 @@ LOGIN_ROUTE_RULES = frozenset({
     "/social/interactions",
     "/news/getall",
     "/user/update",
-    "/photon/auth",
-    "/login",
     "/oauth2/auth",
 })
 

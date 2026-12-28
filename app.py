@@ -35,7 +35,8 @@ from flask import Flask, request, jsonify, g, Response
 # configura o Custom Auth na conexao. Este backend so emite o JWT no login;
 # a validacao do Photon acontece no servico Photon (dashboard), nao aqui.
 SERVICE_ROLE = (os.environ.get("SERVICE_ROLE") or "backbone").strip().lower()
-LOGIN_ONLY = SERVICE_ROLE in ("login", "login-only", "auth")
+LOGIN_ONLY = SERVICE_ROLE in ("login", "login-only", "auth") or \
+    os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1", "true", "yes"}
 BACKBONE_ONLY = SERVICE_ROLE in ("backbone", "tournament", "torneio")
 PORT = int(os.environ.get("PORT", "8000"))
 DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
@@ -1172,7 +1173,7 @@ def panel(): return Response(PANEL_HTML, mimetype="text/html")
 @app.route("/health", methods=["GET"])
 def health():
     login_routes = [
-        "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userConnect",
+        "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userLoginExternal","POST /api/v1/userConnect",
         "POST /api/v1/refreshAccessToken","POST /api/v1/userGet","POST /api/v1/userChangeNick","POST /api/v1/userReport",
         "GET /oauth2/auth","POST /user/login","GET /hash","GET /Shared.json"]
     backbone_routes = [

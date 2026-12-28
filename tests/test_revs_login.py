@@ -29,13 +29,16 @@ class RevsLoginTests(unittest.TestCase):
         self.assertEqual(data["service"], "Revs")
         self.assertEqual(data["mode"], "login-only")
         self.assertIn("POST /user/login", data["routes"])
-        self.assertIn("POST /photon/auth", data["routes"])
+        # Photon fica no APK: /photon/auth nao e exposto pelo servico de login.
+        self.assertNotIn("POST /photon/auth", data["routes"])
+        self.assertNotIn("GET /photon/auth", data["routes"])
+        self.assertEqual(self.client.post("/photon/auth", data="x.y.z").status_code, 404)
         self.assertNotIn("POST /api/v2/tournamentGetList", data["routes"])
         self.assertEqual(self.client.post("/api/v2/tournamentGetList", json={}).status_code, 404)
         self.assertEqual(self.client.get("/admin/api/tournaments").status_code, 404)
         self.assertEqual(self.client.post("/api/v1/gameSessionCreate", json={}).status_code, 404)
 
-    def test_legacy_login_returns_500_coins_and_gems_and_photon_auth_accepts(self):
+    def test_legacy_login_returns_500_coins_and_gems_and_photon_jwt(self):
         device_id = f"revs-test-{secrets.token_hex(8)}"
         with patch.object(backend, "REVS_LOGIN_ONLY", True):
             response = self.client.post(
@@ -50,14 +53,10 @@ class RevsLoginTests(unittest.TestCase):
             self.assertEqual(balances["coins"], 500)
             self.assertEqual(balances["gems"], 500)
             self.assertEqual(payload["User"]["PassTokens"], 0)
+            # O APK le este JWT do login e configura o Custom Auth do Photon.
+            self.assertTrue(payload["PhotonJwt"])
+            self.assertEqual(payload["PhotonJwt"].count("."), 2)
 
-            photon = self.client.post(
-                "/photon/auth",
-                data=payload["PhotonJwt"],
-                content_type="text/plain",
-            )
-            self.assertEqual(photon.status_code, 200)
-            self.assertEqual(photon.get_json()["ResultCode"], 1)
 
     def test_existing_balance_defaults_are_unchanged_outside_revs_mode(self):
         device_id = f"legacy-test-{secrets.token_hex(8)}"
