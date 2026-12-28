@@ -81,7 +81,12 @@ def shared_json():
         # a configuração de torneios usada pelo Backbone.
         shared_path = _SHARED_LOGIN_PATH if LOGIN_ONLY and os.path.exists(_SHARED_LOGIN_PATH) else _SHARED_PATH
         with open(shared_path, "rb") as f:
-            return Response(f.read(), mimetype="application/json")
+            response = Response(f.read(), mimetype="application/json")
+            # A rotação do Battle Pass e mapas podem mudar no backend; não deixe
+            # o Unity reutilizar indefinidamente um Shared.json vencido.
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            return response
     except Exception:
         return jsonify({"error": "Shared.json indisponivel"}), 404
 

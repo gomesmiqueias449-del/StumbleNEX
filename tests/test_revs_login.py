@@ -86,6 +86,7 @@ class RevsLoginTests(unittest.TestCase):
         finally:
             backend.LOGIN_ONLY = original
         self.assertEqual(payload["BackendUrl"], "https://stumble-past-login.onrender.com")
+        self.assertIn("no-store", response.headers.get("Cache-Control", ""))
         photon = payload["PhotonSettings"]
         # Padrao SA: servidor sul-americano disponivel e Brasil mapeado p/ SA
         # (o usuario pediu o servidor SA p/ o torneio classico).
