@@ -67,11 +67,16 @@ REVS_LOGIN_ONLY = os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1",
 # Contém PhotonSettings.PhotonAppIdMappers com o AppId do Photon do dono
 # (38243ef8-cd92-46b6-b3d1-e27a6a34959b) e a lista PhotonRegions completa.
 _SHARED_PATH = os.path.join(os.path.dirname(__file__), "Shared.json")
+_SHARED_LOGIN_PATH = os.path.join(os.path.dirname(__file__), "Shared.login.json")
 
 @app.route("/Shared.json", methods=["GET"])
 def shared_json():
     try:
-        with open(_SHARED_PATH, "rb") as f:
+        # O Backbone deve receber somente a configuração base de torneios.
+        # O serviço login-only pode servir seu overlay de conteúdo sem alterar
+        # a configuração de torneios usada pelo Backbone.
+        shared_path = _SHARED_LOGIN_PATH if LOGIN_ONLY and os.path.exists(_SHARED_LOGIN_PATH) else _SHARED_PATH
+        with open(shared_path, "rb") as f:
             return Response(f.read(), mimetype="application/json")
     except Exception:
         return jsonify({"error": "Shared.json indisponivel"}), 404

@@ -75,9 +75,14 @@ class RevsLoginTests(unittest.TestCase):
             self.assertEqual(balances["gems"], 0)
 
     def test_shared_json_keeps_current_backend_url(self):
-        response = self.client.get("/Shared.json")
-        self.assertEqual(response.status_code, 200)
-        payload = response.get_json()
+        original = backend.LOGIN_ONLY
+        backend.LOGIN_ONLY = True
+        try:
+            response = self.client.get("/Shared.json")
+            self.assertEqual(response.status_code, 200)
+            payload = response.get_json()
+        finally:
+            backend.LOGIN_ONLY = original
         self.assertEqual(payload["BackendUrl"], "https://stumble-past-login.onrender.com")
         photon = payload["PhotonSettings"]
         # Padrao SA: servidor sul-americano disponivel e Brasil mapeado p/ SA
