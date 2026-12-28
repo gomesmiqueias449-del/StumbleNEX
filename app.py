@@ -556,7 +556,7 @@ def legacy_user(row, device_id):
         # --- Campos PascalCase esperados pelo cliente 0.46 (modelo User) ---
         "RewardHash": "", "Id": row["id"],
         "StumbleId": _stumble_id(row["id"], device_id), "DeviceId": device_id,
-        "Username": nick, "Country": "BR", "Region": "EU",
+        "Username": nick, "Country": "BR", "Region": "SA",
         "Token": _legacy_token(row["id"], device_id), "Version": "0.46", "VersionResult": "",
         "Friends": [], "Skins": ["SKIN1", "SKIN2"], "SkinVariants": [], "Rewards": [],
         "Balances": _balances, "Created": created, "LastLogin": created,
@@ -572,7 +572,7 @@ def legacy_user(row, device_id):
         "_id": hashlib.sha256(f"oid:{row['id']}".encode()).hexdigest()[:24],
         "id": row["id"], "deviceId": device_id,
         "stumbleId": _stumble_id(row["id"], device_id),
-        "username": nick, "country": "BR", "region": "EU",
+        "username": nick, "country": "BR", "region": "SA",
         "token": _legacy_token(row["id"], device_id),
         "version": "0.46", "createdAt": created, "lastLogin": created,
         "newsVersion": 0, "skillRating": 0, "experience": 0, "crowns": 0,
