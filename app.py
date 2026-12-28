@@ -32,6 +32,7 @@ from urllib.request import Request as UrlRequest, urlopen
 from urllib.error import HTTPError, URLError
 
 import wheel
+import match
 
 # SERVICE_ROLE separa os dois servicos Render que rodam este mesmo codigo:
 #   SERVICE_ROLE=login     -> login + Custom Auth do Photon
@@ -162,6 +163,7 @@ def init_db():
     """)
     # Migracao idempotente da roleta (carteira, itens, estado e giros).
     wheel.create_tables(c)
+    match.create_tables(c)
     c.commit(); c.close()
 
 # ---------------------------------------------------------------- utils
@@ -615,6 +617,8 @@ def legacy_user(row, device_id, rewards=None):
     _settings = {"FriendIsOnlinePush": True, "InvitedToPartyPush": True,
                  "PartyInviteInGameToastNotification": True, "PartyInviteToastNotification": True}
     _battle_pass = battle_pass_for_user(row["id"])
+    # Progresso de partidas (match.py): trofeus, coroas, XP e rating persistidos.
+    _prog = match.progress_values(db(), row["id"])
     # Sem campo "color": COLOR1 não existe no Shared.json (0 ocorrências) e
     # o cliente travava em "Entrando..." logo após /user/inventory/selection.
     _equipped = {"skin": "SKIN1", "animation": "animation1",
@@ -630,7 +634,8 @@ def legacy_user(row, device_id, rewards=None):
         "RewardID": "deprecated", "LastLuckySpin": wheel.latest_spin_time(db(), row["id"]) or created,
         "Settings": _settings, "MyOwnCode": "",
         "Balances": _balances, "Created": created, "LastLogin": created,
-        "SkillRating": 0, "Crowns": 0, "HiddenRating": 0, "Experience": 0,
+        "SkillRating": _prog["skill_rating"], "Crowns": _prog["crowns"], "HiddenRating": 0,
+        "Experience": _prog["experience"], "Trophies": _prog["trophies"], "trophies": _prog["trophies"],
         "NewsVersion": 0, "AvailableNewsVersion": 0, "LatestNewsIdBackend": 0,
         "Emotes": _inventory.get("EMOTE") or [],
         "Animations": _inventory.get("ANIMATION") or ["animation1"],
@@ -652,7 +657,8 @@ def legacy_user(row, device_id, rewards=None):
         "username": nick, "country": "BR", "region": "SA",
         "token": _legacy_token(row["id"], device_id),
         "version": "0.46", "createdAt": created, "lastLogin": created,
-        "newsVersion": 0, "skillRating": 0, "experience": 0, "crowns": 0,
+        "newsVersion": 0, "skillRating": _prog["skill_rating"], "experience": _prog["experience"],
+        "crowns": _prog["crowns"],
         "hiddenRating": 0, "isBanned": False,
         "friends": [], "sentFriendRequests": [], "receivedFriendRequests": [],
         "skins": _skins,
@@ -668,7 +674,8 @@ def legacy_user(row, device_id, rewards=None):
         "xpRoad": {"userId": row["id"], "xpRoadId": 0, "lastClaimedLevel": 1, "isVeteran": True, "claimedRewardsIds": [], "hasBeenEnabled": True, "currentLevelCap": 70, "isOnboarding": False, "onboardingFeaturesUnlocked": []},
         "userFlags": {"hasUsedFreeNameChange": False, "hasCoinConversionPopupShown": False, "hasCoinConversionCompleted": False},
         "offerSequenceState": [],
-        "userProfile": {"userId": row["id"], "userName": nick, "country": "BR", "trophies": 0, "crowns": 0, "experience": 0, "hiddenRating": 0, "isOnline": True, "lastSeenDate": created, "skin": "SKIN1"},
+        "userProfile": {"userId": row["id"], "userName": nick, "country": "BR",
+                        "trophies": _prog["trophies"], "crowns": _prog["crowns"], "experience": _prog["experience"], "hiddenRating": 0, "isOnline": True, "lastSeenDate": created, "skin": "SKIN1"},
         "featureFlags": [],
         "googleId": "", "facebookId": "", "appleId": "", "scopelyId": "", "steamTicket": "",
         "equippedCosmetics": _equipped,
@@ -1034,7 +1041,8 @@ def porter():
 _BACKBONE_PREFIXES = ("/api/v1/tournament", "/api/v2/tournament",
                       "/api/v1/gameSession", "/admin/", "/painel")
 _LOGIN_ONLY_PATHS = ("/photon/auth", "/login", "/debug/photon-auth")
-_LOGIN_ONLY_PREFIXES = ("/economy/",)
+_LOGIN_ONLY_PREFIXES = ("/economy/",) + match.LOGIN_ONLY_PREFIXES
+_LOGIN_ONLY_PATHS_ALL = _LOGIN_ONLY_PATHS + match.LOGIN_ONLY_PATHS
 
 def proxy_tournament_request():
     """Encaminha somente APIs de torneio/sessão ao serviço Backbone."""
@@ -1072,7 +1080,7 @@ def _login_only_guard():
                         "errorReference": "login_only"}), 404
     # Backbone: Photon Auth, /login e economia (roleta) pertencem somente ao
     # servico Login. Nao existe dependencia de Photon Auth na Backbone.
-    if not LOGIN_ONLY and (request.path in _LOGIN_ONLY_PATHS
+    if not LOGIN_ONLY and (request.path in _LOGIN_ONLY_PATHS_ALL
                            or request.path.startswith(_LOGIN_ONLY_PREFIXES)):
         return jsonify({"errorCode": 404, "errorMessage": "Rota disponivel apenas no servico Login.",
                         "errorReference": "login_only"}), 404
@@ -1758,6 +1766,10 @@ init_db()  # roda também sob gunicorn (Render), não só no __main__
 # Roleta (Lucky Spin Wheel): registrada no app de origem; o servico Login a
 # expoe via allowlist em revs_login.py. Backbone responde 404 (guard acima).
 wheel.register(app, sys.modules[__name__], _shared_path())
+
+# Lobby/rodada (mapas, matchmaking filter, fim de rodada): so no Login.
+# Salas e partidas continuam no Photon Realtime/Quantum.
+match.register(app, sys.modules[__name__], _shared_path())
 
 def seed_tournament():
     """Garante o torneio clássico na lista: se a tabela estiver vazia (ex.: deploy
