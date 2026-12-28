@@ -15,7 +15,7 @@ class SharedConfigSplitTests(unittest.TestCase):
         self.assertEqual(len(BASE["GameEvents"][0]["EventRounds"]), 1)
 
     def test_both_configs_use_android_046_photon_app_id(self):
-        expected = "088ffb3e-3115-4b4d-b120-1decb94ddafc"
+        expected = "73ce7592-a817-42ff-8e4a-660418a96536"
         for config in (BASE, LOGIN):
             self.assertEqual(config["PhotonSettings"]["PhotonAppIdMappers"][0]["AppId"], expected)
 
