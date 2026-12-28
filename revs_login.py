@@ -24,6 +24,13 @@ LOGIN_ROUTE_RULES = frozenset({
     "/news/getall",
     "/user/update",
     "/oauth2/auth",
+    # Custom Auth do Photon: a URL do painel e unica. Se ela apontar para
+    # este servico de login e a rota nao existir aqui, o Photon responde
+    # erro e o jogo cai na tela de desconectado ao criar sala/partida.
+    # A validacao e stateless (assinatura HS256 + expiracao), sem banco.
+    "/photon/auth",
+    "/login",
+    "/debug/photon-auth",
 })
 
 

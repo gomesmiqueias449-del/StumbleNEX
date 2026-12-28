@@ -29,10 +29,17 @@ class RevsLoginTests(unittest.TestCase):
         self.assertEqual(data["service"], "Revs")
         self.assertEqual(data["mode"], "login-only")
         self.assertIn("POST /user/login", data["routes"])
-        # Photon fica no APK: /photon/auth nao e exposto pelo servico de login.
-        self.assertNotIn("POST /photon/auth", data["routes"])
-        self.assertNotIn("GET /photon/auth", data["routes"])
-        self.assertEqual(self.client.post("/photon/auth", data="x.y.z").status_code, 404)
+        # Custom Auth liberado TAMBEM no login: a URL do painel Photon e
+        # unica; se apontar para este servico e responder 404, o Photon
+        # nao autentica e o jogo cai na tela de erro ao criar sala.
+        self.assertIn("POST /photon/auth", data["routes"])
+        self.assertIn("GET /photon/auth", data["routes"])
+        login = self.client.post("/user/login", json={"DeviceId": f"revs-photon-{secrets.token_hex(6)}"})
+        self.assertEqual(login.status_code, 200)
+        jwt = login.get_json()["User"]["PhotonJwt"]
+        auth = self.client.get("/photon/auth", query_string={"jwt": jwt})
+        self.assertEqual(auth.status_code, 200)
+        self.assertEqual(auth.get_json()["ResultCode"], 1)
         self.assertNotIn("POST /api/v2/tournamentGetList", data["routes"])
         self.assertEqual(self.client.post("/api/v2/tournamentGetList", json={}).status_code, 404)
         self.assertEqual(self.client.get("/admin/api/tournaments").status_code, 404)
