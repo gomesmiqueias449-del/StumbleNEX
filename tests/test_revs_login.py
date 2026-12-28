@@ -117,7 +117,12 @@ class RevsLoginTests(unittest.TestCase):
             self.assertEqual(login.status_code, 200)
             first = login.get_json()
             self.assertEqual(first["User"]["BattlePass"]["experience"], 0)
-            self.assertFalse(first["User"]["BattlePass"]["HasPurchased"])
+            self.assertTrue(first["User"]["BattlePass"]["HasPurchased"])
+            self.assertEqual(first["User"]["BattlePass"]["PassID"], 14)
+            self.assertEqual(
+                [r["TypeInfo"] for r in first["User"]["BattlePass"]["PremiumPassRewards"]],
+                ["SKIN494", "emote_punch", "emote_kick"],
+            )
 
             update = self.client.post(
                 "/user/update",
@@ -127,7 +132,7 @@ class RevsLoginTests(unittest.TestCase):
             self.assertEqual(update.status_code, 200)
             updated = update.get_json()["User"]["BattlePass"]
             self.assertEqual(updated["experience"], 125)
-            self.assertFalse(updated["HasPurchased"])
+            self.assertTrue(updated["HasPurchased"])
 
             again = self.client.post("/user/login", json={"DeviceId": device_id})
             self.assertEqual(again.status_code, 200)

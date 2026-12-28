@@ -249,11 +249,26 @@ def battle_pass_for_user(user_id):
     separate from balances and tournament tickets; no purchase is inferred.
     """
     row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
+    featured = [
+        {"Amount": 1, "Type": "SKIN", "TypeInfo": "SKIN494"},
+        {"Amount": 1, "Type": "EMOTE", "TypeInfo": "emote_punch", "ActionEmoteId": "AE002_Punch"},
+        {"Amount": 1, "Type": "EMOTE", "TypeInfo": "emote_kick", "ActionEmoteId": "AE003_Slide"},
+    ]
     if row is None:
         seconds = int(os.environ.get("BATTLE_PASS_SECONDS_TO_END", "904064"))
         db().execute(
-            "INSERT INTO battle_passes(user_id,pass_id,pass_tokens,has_purchased,experience,seconds_to_end,updated_at) VALUES (?,?,?,?,?,?,?)",
-            (user_id, int(os.environ.get("BATTLE_PASS_ID", "72")), 0, 0, 0, seconds, now_iso()))
+            """INSERT INTO battle_passes
+            (user_id,pass_id,pass_tokens,has_purchased,experience,seconds_to_end,
+             premium_pass_rewards,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
+            (user_id, 14, 0, 1, 0, seconds, json.dumps(featured), now_iso()))
+        db().commit()
+        row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
+    elif row["pass_id"] != 14 or not row["has_purchased"]:
+        # Migração idempotente: contas existentes passam a enxergar o Pass 14
+        # e suas recompensas, sem criar uma nova conta nem perder XP.
+        db().execute("""UPDATE battle_passes SET pass_id=14, has_purchased=1,
+            premium_pass_rewards=?, updated_at=? WHERE user_id=?""",
+            (json.dumps(featured), now_iso(), user_id))
         db().commit()
         row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
     free = json.loads(row["free_pass_rewards"] or "[]")
@@ -577,7 +592,10 @@ def legacy_user(row, device_id):
         "NewsVersion": 0, "AvailableNewsVersion": 0, "LatestNewsIdBackend": 0,
         "Emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
         "Animations": ["animation1"], "Footsteps": ["footsteps_smoke"],
-        "HasBattlePass": False, "PassTokens": 0, "FreePassRewards": [], "PremiumPassRewards": [],
+        "HasBattlePass": bool(_battle_pass.get("HasPurchased")),
+        "PassTokens": _battle_pass["PassTokens"],
+        "FreePassRewards": _battle_pass["FreePassRewards"],
+        "PremiumPassRewards": _battle_pass["PremiumPassRewards"],
         "KidFriendlyMode": 0, "TermsOfServiceAccepted": True, "SegmentedFeaturesEnabled": [],
         "BattlePass": _battle_pass, "SecondsSinceCreated": 0, "RewardID": "",
         "PhotonJwt": _photon_jwt,
@@ -594,7 +612,10 @@ def legacy_user(row, device_id):
         "skins": ["SKIN1", "SKIN2"],
         "emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
         "animations": ["animation1"], "footsteps": ["footsteps_smoke"],
-        "hasBattlePass": False, "passTokens": 0, "freePassRewards": [], "premiumPassRewards": [],
+        "hasBattlePass": bool(_battle_pass.get("hasPurchased")),
+        "passTokens": _battle_pass["passTokens"],
+        "freePassRewards": _battle_pass["freePassRewards"],
+        "premiumPassRewards": _battle_pass["premiumPassRewards"],
         "balances": _balances,
         "availableNewsVersion": 0, "latestNewsIdBackend": 0,
         "battlePass": _battle_pass,

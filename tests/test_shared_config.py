@@ -75,6 +75,23 @@ class SharedConfigSplitTests(unittest.TestCase):
         allowed = {row["LevelID"] for row in LOGIN["RoundLevels_v2"] if "android" in row["Platforms"]}
         self.assertTrue(set(event["EventRounds"][0]["RandomLevels"]).issubset(allowed))
 
+    def test_login_has_block_dash_1v1_gem_only_event(self):
+        events = [e for e in LOGIN["GameEvents"] if e["Id"] == "EventoBlockDash1v1SA"]
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertTrue(event["Visible"])
+        self.assertTrue(event["ActiveOnRuntime"])
+        self.assertEqual(event["Players"], 2)
+        self.assertEqual(event["EventRounds"][0]["RandomLevels"], ["level19_block"])
+        rewards = event["WinnerRewards"]["Rewards"] + event["EventRounds"][0]["RoundRewards"]
+        self.assertTrue(rewards)
+        self.assertTrue(all(r["TypeInfo"] == "gems" for r in rewards))
+
+    def test_login_pass_exposes_collectable_action_emotes(self):
+        tiers = LOGIN["BattlePass"]["Tiers"]
+        self.assertEqual(tiers[27]["PremiumReward"][0]["ActionEmoteId"], "AE002_Punch")
+        self.assertEqual(tiers[28]["PremiumReward"][0]["ActionEmoteId"], "AE003_Slide")
+
 
 if __name__ == "__main__":
     unittest.main()
