@@ -89,6 +89,20 @@ class AuthRouteTests(unittest.TestCase):
         payload = json.loads(base64.urlsafe_b64decode(jwt.split(".")[1] + "=="))
         self.assertEqual(response.get_json()["UserId"], payload["stumbleId"])
 
+    def test_photon_auth_accepts_jwt_query_key(self):
+        # Regressao do APK correto (stumble-0.46_Sala-AppId38243ef8):
+        # MultiplayerRoomManager.ConnectToMatchmaking le User.PhotonJwt
+        # (campo +280) e chama AuthenticationValues.AddAuthParameter("jwt", jwt),
+        # entao o Photon chama o Custom Auth como GET ?jwt=<jwt> (nao ?token=).
+        login = self.client.post("/user/login", json={"DeviceId": "test-device-jwtkey-001"})
+        self.assertEqual(login.status_code, 200)
+        jwt = login.get_json()["User"]["PhotonJwt"]
+        response = self.client.get("/photon/auth", query_string={"jwt": jwt})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["ResultCode"], 1)
+        payload = json.loads(base64.urlsafe_b64decode(jwt.split(".")[1] + "=="))
+        self.assertEqual(response.get_json()["UserId"], payload["stumbleId"])
+
     def test_user_get_remaps_access_token_from_other_service(self):
         # Regressao: o accessToken do login carrega sub = id no banco do
         # login. Na Backbone esse id nao existe, entao o bearer() remapeia
