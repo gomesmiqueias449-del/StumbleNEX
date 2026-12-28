@@ -148,6 +148,18 @@ class MatchRouteTests(unittest.TestCase):
         after = {b["Name"]: b["Amount"] for b in relogin.get_json()["User"]["Balances"]}["gems"]
         self.assertEqual(after, before)
 
+    def test_new_block_dash_duel_event_has_no_unrequested_rewards(self):
+        user, headers = self._login()
+        before = {b["Name"]: b["Amount"] for b in user["Balances"]}["gems"]
+        response = self.client.post("/round/eventfinish/v3/SA/73ce7592-a817-42ff-8e4a-660418a96536/t/"
+                                    "EventoBlockDashDueloSA", json={"Round": 1}, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["Rewards"]["Gems"], 0)
+        with patch.object(backend, "REVS_LOGIN_ONLY", True):
+            relogin = self.client.post("/user/login", json={"DeviceId": user["DeviceId"], "nickName": "Mapa"})
+        after = {b["Name"]: b["Amount"] for b in relogin.get_json()["User"]["Balances"]}["gems"]
+        self.assertEqual(after, before)
+
     def test_custom_party_round_does_not_progress(self):
         user, headers = self._login()
         data = self.client.post("/round/customroundfinish/SA/1/2", json={"Round": 3},
