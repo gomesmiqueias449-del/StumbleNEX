@@ -374,6 +374,25 @@ class AuthRouteTests(unittest.TestCase):
             backend.LOGIN_ONLY = original_login
             backend.BACKBONE_ONLY = original_backbone
 
+    def test_user_change_nick_persists_current_name_and_history(self):
+        login = self.client.post("/api/v1/userLogin", json={
+            "provider": "device", "deviceId": "test-device-nick-history-001",
+            "nickName": "Nome Inicial"})
+        self.assertEqual(login.status_code, 200)
+        access = login.get_json()["accessToken"]
+        changed = self.client.post(
+            "/api/v1/userChangeNick", json={"nickName": "Nome Atualizado"},
+            headers={"Authorization": f"Bearer {access}"})
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.get_json()["nick"], "Nome Atualizado")
+        with backend.app.app_context():
+            row = backend.db().execute(
+                "SELECT old_nick, new_nick, device_id FROM nick_history "
+                "WHERE user_id=? ORDER BY id DESC LIMIT 1",
+                (changed.get_json()["userId"],)).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(tuple(row), ("Nome Inicial", "Nome Atualizado", "test-device-nick-history-001"))
+
 
 if __name__ == "__main__":
     unittest.main()

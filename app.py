@@ -123,6 +123,11 @@ def init_db():
       nick_hash INTEGER, provider TEXT NOT NULL, provider_key TEXT NOT NULL, email TEXT,
       password_hash TEXT, salt TEXT, device_id TEXT, created_at TEXT NOT NULL,
       UNIQUE(provider, provider_key));
+    CREATE TABLE IF NOT EXISTS nick_history(id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL, old_nick TEXT NOT NULL, new_nick TEXT NOT NULL,
+      old_nick_hash INTEGER, new_nick_hash INTEGER, device_id TEXT, changed_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_nick_history_user_changed
+      ON nick_history(user_id, changed_at DESC);
     CREATE TABLE IF NOT EXISTS battle_passes(user_id INTEGER PRIMARY KEY, pass_id INTEGER NOT NULL,
       pass_tokens INTEGER NOT NULL DEFAULT 0, has_purchased INTEGER NOT NULL DEFAULT 0,
       experience INTEGER NOT NULL DEFAULT 0, seconds_to_end INTEGER NOT NULL,
@@ -923,9 +928,23 @@ def change_nick():
     if e: return e
     d = request.get_json(silent=True) or {}; nick = (d.get("nickName") or d.get("nick") or "").strip()
     if not nick: return err(400, "User nickname cannot be null or empty. Please enter valid nickname.", "invalid_nick", 400)
-    db().execute("UPDATE users SET nick=?, nick_hash=? WHERE id=?",
-                 (nick, int(d.get("preferredNickHash") or nick_hash(nick)), p["sub"])); db().commit()
-    return jsonify(public_user(db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()))
+    conn = db()
+    current = conn.execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
+    if not current:
+        return err(404, "User not found.", "user_not_found", 404)
+    new_hash = int(d.get("preferredNickHash") or nick_hash(nick))
+    # Alteração idempotente: não cria histórico duplicado quando o cliente
+    # repete a mesma chamada durante uma reconexão.
+    if current["nick"] != nick or int(current["nick_hash"] or 0) != new_hash:
+        conn.execute("UPDATE users SET nick=?, nick_hash=? WHERE id=?",
+                     (nick, new_hash, p["sub"]))
+        conn.execute("""INSERT INTO nick_history
+            (user_id, old_nick, new_nick, old_nick_hash, new_nick_hash, device_id, changed_at)
+            VALUES (?,?,?,?,?,?,?)""",
+            (p["sub"], current["nick"], nick, current["nick_hash"], new_hash,
+             p.get("deviceId") or current["device_id"] or "", now_iso()))
+        conn.commit()
+    return jsonify(public_user(conn.execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()))
 
 @app.route("/api/v1/userReport", methods=["POST"])
 def user_report():
