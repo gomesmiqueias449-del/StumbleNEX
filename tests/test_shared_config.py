@@ -64,12 +64,30 @@ class SharedConfigSplitTests(unittest.TestCase):
         allowed = {row["LevelID"] for row in LOGIN["RoundLevels_v2"] if "android" in row["Platforms"]}
         self.assertTrue(set(event["EventRounds"][0]["RandomLevels"]).issubset(allowed))
 
-    def test_login_does_not_advertise_removed_block_dash_events(self):
+    def test_login_adds_block_dash_duel_without_changing_existing_events(self):
         event_ids = {e["Id"] for e in LOGIN["GameEvents"]}
-        self.assertNotIn("EventoBlockDashDueloSA", event_ids)
+        self.assertEqual(event_ids, {"EventoLancamentoSA", "EventoPartidaRapidaSA", "EventoBlockDashDueloSA"})
         self.assertNotIn("EventoBlockDash1v1SA", event_ids)
-        self.assertIn("EventoLancamentoSA", event_ids)
-        self.assertIn("EventoPartidaRapidaSA", event_ids)
+        event = next(e for e in LOGIN["GameEvents"] if e["Id"] == "EventoBlockDashDueloSA")
+        self.assertTrue(event["Visible"])
+        self.assertTrue(event["ActiveOnRuntime"])
+        self.assertEqual(event["Type"], "Tournament")
+        self.assertEqual(event["Priority"], 4)
+        self.assertEqual(event["Players"], 2)
+        self.assertEqual(event["RealPlayersTargetAmount"], 0)
+        self.assertTrue(event["CustomPartyAllowed"])
+        self.assertFalse(event["UsePlayerPoolsForMatchmaking"])
+        self.assertEqual(len(event["EventRounds"]), 1)
+        round_data = event["EventRounds"][0]
+        self.assertEqual(round_data["RoundNumber"], 1)
+        self.assertEqual(round_data["Players"], 2)
+        self.assertEqual(round_data["Winners"], 1)
+        self.assertEqual(round_data["LevelID"], "level19_block")
+        self.assertEqual(round_data["RandomLevels"], ["level19_block"])
+        self.assertEqual(round_data["RoundRewards"], [])
+        self.assertEqual(event["WinnerRewards"]["Rewards"], [])
+        allowed = {row["LevelID"] for row in LOGIN["RoundLevels_v2"] if "android" in row["Platforms"]}
+        self.assertIn("level19_block", allowed)
 
     def test_login_does_not_expose_removed_custom_pass_rewards(self):
         self.assertEqual(LOGIN["BattlePass"]["FeaturedRewards"], [])

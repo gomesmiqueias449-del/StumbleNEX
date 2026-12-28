@@ -173,7 +173,7 @@ class MatchRouteTests(unittest.TestCase):
         after = {b["Name"]: b["Amount"] for b in relogin.get_json()["User"]["Balances"]}["gems"]
         self.assertEqual(after, before)
 
-    def test_removed_new_block_dash_event_cannot_grant_gems(self):
+    def test_new_block_dash_event_has_no_unrequested_gem_rewards(self):
         user, headers = self._login()
         before = {b["Name"]: b["Amount"] for b in user["Balances"]}["gems"]
         response = self.client.post("/round/eventfinish/v3/SA/73ce7592-a817-42ff-8e4a-660418a96536/t/"
