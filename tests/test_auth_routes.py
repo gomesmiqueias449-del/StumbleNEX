@@ -96,6 +96,90 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["deviceId"], "test-device-form-001")
 
+    def test_admin_regions_lists_available_photon_regions(self):
+        response = self.client.get("/admin/api/regions")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        codes = {region["code"] for region in payload["regions"]}
+        self.assertIn("SA", codes)
+        self.assertEqual(payload["default"], "SA")
+
+    def test_admin_create_publishes_region_image_gem_prize_and_schedule(self):
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"preset": "classico", "name": "Classic Panel Test", "rounds": 3,
+                  "region": "EU", "startAt": "2099-01-01T12:30:00Z", "gems": 125,
+                  "imageUrl": "https://cdn.example.com/tournament.png"},
+        )
+        self.assertEqual(response.status_code, 201)
+        tournament = response.get_json()["tournament"]
+        self.assertEqual(tournament["status"], 0)
+        self.assertEqual(tournament["time"], "2099-01-01T12:30:00Z")
+        data = tournament["data"]
+        self.assertEqual(data["setting"]["RegionServer"], "EU")
+        self.assertEqual(data["setting"]["RegionCluster"], "EU")
+        self.assertEqual(data["image"], "https://cdn.example.com/tournament.png")
+        self.assertEqual(data["tournamentData"]["ImageUrl"], "https://cdn.example.com/tournament.png")
+        prize = data["prizeSetting"]["reward"][0]["items"][0]
+        self.assertEqual(prize["type"], "CURRENCY")
+        self.assertEqual(prize["typeInfo"], "gems")
+        self.assertEqual(prize["min"], 125)
+        self.assertEqual(prize["max"], 125)
+        self.assertEqual(len(data["maps"]), len(backend.ALL_MAPS))
+        self.assertEqual(tournament["RegionServer"], "EU")
+        self.assertEqual(tournament["PrizeSetting"]["reward"][0]["items"][0]["max"], 125)
+        self.assertEqual(tournament["ImageUrl"], "https://cdn.example.com/tournament.png")
+
+        login = self.client.post(
+            "/api/v1/userLogin", json={"provider": "device", "deviceId": "scheduled-panel-test-001"})
+        headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
+        signup = self.client.post(
+            "/api/v1/tournamentSignup", json={"tournamentId": tournament["id"]}, headers=headers)
+        self.assertEqual(signup.status_code, 400)
+        self.assertEqual(signup.get_json()["errorReference"], "registration_not_open")
+
+        with backend.app.app_context():
+            backend.db().execute(
+                "UPDATE tournaments SET time=?, registration_opens=? WHERE id=?",
+                ("2000-01-01T00:00:00Z", "2000-01-01T00:00:00Z", tournament["id"]))
+            backend.db().commit()
+        listing = self.client.post("/api/v2/tournamentGetList", json={}, headers=headers)
+        self.assertEqual(listing.status_code, 200)
+        scheduled = next(t for t in listing.get_json()["tournaments"] if t["id"] == tournament["id"])
+        self.assertEqual(scheduled["status"], 5)
+
+    def test_classic_panel_publish_updates_existing_seed_without_duplicate(self):
+        before = self.client.get("/admin/api/tournaments").get_json()["tournaments"]
+        existing = next(t for t in before if t["name"] == "Torneio Clássico")
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"preset": "classico", "name": "Torneio Clássico", "region": "SA",
+                  "startAt": "2099-01-01T12:30:00Z", "gems": 40},
+        )
+        self.assertEqual(response.status_code, 200)
+        updated = response.get_json()["tournament"]
+        self.assertEqual(updated["id"], existing["id"])
+        self.assertTrue(response.get_json()["updated"])
+        after = self.client.get("/admin/api/tournaments").get_json()["tournaments"]
+        self.assertEqual(sum(t["name"] == "Torneio Clássico" for t in after),
+                         sum(t["name"] == "Torneio Clássico" for t in before))
+
+    def test_admin_create_rejects_unavailable_region_and_non_public_image_url(self):
+        bad_region = self.client.post(
+            "/admin/api/tournaments", json={"region": "NOT_A_REGION"})
+        self.assertEqual(bad_region.status_code, 400)
+        bad_image = self.client.post(
+            "/admin/api/tournaments", json={"region": "SA", "imageUrl": "javascript:alert(1)"})
+        self.assertEqual(bad_image.status_code, 400)
+
+    def test_panel_exposes_region_image_prize_and_datetime_controls(self):
+        response = self.client.get("/painel/")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        for control in ("/admin/api/regions", "id=\"region\"", "id=\"imageUrl\"",
+                        "id=\"gems\"", "id=\"startAt\"", "Publicar torneio clássico na Backbone"):
+            self.assertIn(control, html)
+
     def test_tournament_get_data_pascal_case_and_seeded_match(self):
         # Regressao do carregando infinito na escolha de mapa: o cliente le
         # Tournament em PascalCase (Phases/Rounds/HasAllDataLoaded/

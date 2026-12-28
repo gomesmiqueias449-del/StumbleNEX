@@ -27,6 +27,7 @@ Uso: PORT=8000 python3 app.py   # sem ADMIN_TOKEN
 import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, g, Response
+from urllib.parse import urlparse
 
 # SERVICE_ROLE separa os dois servicos Render que rodam este mesmo codigo:
 #   SERVICE_ROLE=login     -> so login (sem torneio, sem painel, sem /photon/auth)
@@ -145,6 +146,46 @@ def init_db():
 def now_iso(dt=None):
     dt = dt or datetime.now(timezone.utc)
     return dt.isoformat().replace("+00:00", "Z")
+
+def parse_panel_datetime(value):
+    """Converte ISO 8601 do painel para UTC; valores sem fuso são tratados como UTC."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Horário inválido. Selecione data e hora novamente.") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+def photon_region_options():
+    labels = {"SA": "América do Sul", "EU": "Europa", "ASIA": "Ásia",
+              "INW": "Índia Oeste", "US": "Estados Unidos", "USSC": "EUA Central"}
+    try:
+        with open(_SHARED_PATH, "r", encoding="utf-8") as f:
+            shared = json.load(f)
+        regions = shared.get("PhotonSettings", {}).get("PhotonRegions", [])
+        return [{"code": str(r.get("RegionCode", "")).upper(),
+                 "name": labels.get(str(r.get("RegionCode", "")).upper(), str(r.get("RegionCode", ""))),
+                 "available": bool(r.get("IsAvailable"))}
+                for r in regions if r.get("RegionCode") and r.get("IsAvailable")]
+    except (OSError, ValueError, TypeError):
+        return [{"code": "SA", "name": labels["SA"], "available": True}]
+
+def activate_scheduled_tournament(row):
+    """Ativa torneios agendados na primeira consulta da Backbone após o horário."""
+    if not row or row["status"] != 0 or not row["time"]:
+        return row
+    try:
+        start = parse_panel_datetime(row["time"])
+    except ValueError:
+        return row
+    if start and start <= datetime.now(timezone.utc):
+        db().execute("UPDATE tournaments SET status=5 WHERE id=? AND status=0", (row["id"],))
+        db().commit()
+        return get_tournament(row["id"])
+    return row
 
 def hash_pw(password, salt=None):
     salt = salt or secrets.token_hex(16)
@@ -891,6 +932,8 @@ def tournament_json(row, user_id=None, full=True):
     if user_id:
         signed = db().execute("SELECT 1 FROM tournament_signups WHERE tournament_id=? AND user_id=?",
                               (row["id"], user_id)).fetchone() is not None
+    tournament_setting = data.get("setting") or data.get("Setting") or {}
+    prize_setting = data.get("prizeSetting") or data.get("PrizeSetting") or {"reward": []}
     out = {
         "id": row["id"], "tournamentId": row["id"], "Id": row["id"],
         "name": row["name"], "tournamentName": row["name"], "Name": row["name"],
@@ -913,6 +956,13 @@ def tournament_json(row, user_id=None, full=True):
         "isAdministrator": bool(row["is_admin"]), "isAdministratorUser": bool(row["is_admin"]),
         "sponsorName": data.get("sponsorName",""), "sponsorImageUrl": data.get("sponsorImageUrl",""),
         "image": data.get("image",""), "icon": data.get("icon",""), "themeColor": data.get("themeColor",""),
+        "imageUrl": data.get("imageUrl", data.get("image", "")),
+        "ImageUrl": data.get("ImageUrl", data.get("image", "")),
+        "IconUrl": data.get("IconUrl", data.get("icon", "")),
+        "setting": tournament_setting, "Setting": tournament_setting,
+        "regionServer": tournament_setting.get("regionServer", tournament_setting.get("RegionServer", "")),
+        "regionCluster": tournament_setting.get("regionCluster", tournament_setting.get("RegionCluster", "")),
+        "prizeSetting": prize_setting, "PrizeSetting": prize_setting,
         "streamUrl": data.get("streamUrl",""), "highlightsUrl": data.get("highlightsUrl",""),
         "cashTournament": data.get("cashTournament", False), "cashStatus": data.get("cashStatus", 0),
         "signedUp": signed, "isSignedUp": signed,
@@ -940,6 +990,10 @@ def tournament_json(row, user_id=None, full=True):
         "IsAdministrator": bool(row["is_admin"]),
         "SponsorName": data.get("sponsorName", ""), "SponsorImageUrl": data.get("sponsorImageUrl", ""),
         "TournamentName": row["name"], "ImageUrl": data.get("image", ""), "IconUrl": data.get("icon", ""),
+        "Setting": tournament_setting,
+        "RegionServer": tournament_setting.get("RegionServer", tournament_setting.get("regionServer", "")),
+        "RegionCluster": tournament_setting.get("RegionCluster", tournament_setting.get("regionCluster", "")),
+        "PrizeSetting": prize_setting,
         "ThemeColor": data.get("themeColor", ""), "StreamUrl": data.get("streamUrl", ""),
         "HighlightsUrl": data.get("highlightsUrl", ""),
         "CashTournament": data.get("cashTournament", False), "CashStatus": data.get("cashStatus", 0),
@@ -968,6 +1022,7 @@ def t_list():
     d = body()
     maxr = int(d.get("maxResults") or 20); page = int(d.get("page") or 0)
     rows = db().execute("SELECT * FROM tournaments ORDER BY id DESC LIMIT ? OFFSET ?", (maxr, page*maxr)).fetchall()
+    rows = [activate_scheduled_tournament(r) for r in rows]
     total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
     items = [tournament_json(r, p["sub"], full=False) for r in rows]
     return jsonify({"tournaments": items, "items": items, "results": items,
@@ -977,7 +1032,7 @@ def t_list():
 def t_data():
     p, e = require_auth()
     if e: return e
-    row = get_tournament(tid_of())
+    row = activate_scheduled_tournament(get_tournament(tid_of()))
     if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
     out = tournament_json(row, p["sub"], full=True)
     # userPosition / userMatches / bracketMatches no formato do APK
@@ -1044,10 +1099,14 @@ def t_data():
 def t_signup():
     p, e = require_auth()
     if e: return e
-    row = get_tournament(tid_of())
+    row = activate_scheduled_tournament(get_tournament(tid_of()))
     if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
     if row["status"] in (3, 4):
         return err(400, "Registration has not opened yet, come back later to sign up for this tournament.", "registration_closed", 400)
+    if row["status"] == 0:
+        opens = parse_panel_datetime(row["registration_opens"] or row["time"])
+        if opens and opens > datetime.now(timezone.utc):
+            return err(400, "Registration has not opened yet, come back later to sign up for this tournament.", "registration_not_open", 400)
     db().execute("INSERT OR IGNORE INTO tournament_signups VALUES (?,?)", (row["id"], p["sub"]))
     db().commit()
     # Torneio ja Running: cria a partida do usuario na hora da inscricao.
@@ -1222,10 +1281,20 @@ def gs_result():
     return jsonify({"gameSessionId": gid, "saved": True})
 
 # ---------------------------------------------------------------- painel admin
-def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5):
+def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5,
+                 region="SA", image_url="", gems=0, start_at=None):
     """Monta o tournamentData no formato que o APK lê (Tournament/TournamentRound)."""
     maps = maps or list(ALL_MAPS)
-    start = datetime.now(timezone.utc) + timedelta(hours=start_in_hours)
+    start = start_at or (datetime.now(timezone.utc) + timedelta(hours=start_in_hours))
+    region = str(region or "SA").upper()
+    setting = {"overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
+               "regionServer": region, "regionCluster": region,
+               "RegionServer": region, "RegionCluster": region}
+    prize_rewards = ([{"fromPlace": 1, "toPlace": 1, "potShare": 1.0,
+                       "text": f"1º lugar — {gems} gemas",
+                       "items": [{"chance": 100, "max": gems, "min": gems,
+                                  "source": "", "type": "CURRENCY", "typeInfo": "gems"}],
+                       "images": []}] if gems > 0 else [])
     rounds_json = []
     for i in range(1, rounds+1):
         rounds_json.append({
@@ -1237,7 +1306,7 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
             "matchPointDistribution": "1:25,2:18,3:12,4:8",
             "overrideLevelIds": ",".join(maps),
             "excludeLevelIds": "",
-            "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": ""},
+            "setting": {**setting},
         })
     # Fase no formato TournamentPhase do cliente (Id/Type/MaxPlayers/MaxTeams/
     # MaxLoses/Rounds + MinTeamsPerMatch/MaxTeamsPerMatch/GroupCount/...).
@@ -1259,22 +1328,24 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
             "requirements": {"minRank": 0},
             "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
                              "MaxTeams": 16, "MaxLoses": 1, "MinTeamsPerMatch": 1, "MaxTeamsPerMatch": 16},
+            "setting": {**setting}, "image": image_url, "icon": image_url,
+            "ImageUrl": image_url, "IconUrl": image_url,
             "phase": phase_json, "Phase": phase_json, "phases": phase_json, "Phases": phase_json,
-            "prizeSetting": {"reward": [{"fromPlace": 1, "toPlace": 1, "potShare": 1.0, "text": "1º lugar", "items": [], "images": []}]},
+            "prizeSetting": {"reward": prize_rewards},
         },
         "invitationSetting": {"isInvitationOnly": False},
         "requirements": {"minRank": 0},
         "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "MaxTeams": 16, "MaxLoses": 1},
         "phase": phase_json, "Phase": phase_json, "phases": phase_json, "Phases": phase_json,
         "round": rounds_json, "rounds": rounds_json, "Rounds": rounds_json,
-        "prizeSetting": {"reward": []},
+        "prizeSetting": {"reward": prize_rewards},
         "descriptionData": [{"language": "pt", "name": name, "description": "Torneio clássico com todos os mapas"}],
         "sponsorData": {"sponsorName": ""}, "streamData": {"streamLink": ""},
         "replayData": {"replayLink": "", "replayExpires": ""}, "highlightsLink": "",
         "overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
         "maps": maps, "allMaps": maps,
-        "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
-                    "regionServer": "SA", "regionCluster": "SA", "RegionServer": "SA", "RegionCluster": "SA"},
+        "setting": {**setting},
+        "image": image_url, "icon": image_url, "imageUrl": image_url, "iconUrl": image_url,
         "isInvitationOnly": False,
     }
 
@@ -1283,6 +1354,7 @@ def admin_list():
     e = require_admin()
     if e: return e
     rows = db().execute("SELECT * FROM tournaments ORDER BY id DESC").fetchall()
+    rows = [activate_scheduled_tournament(r) for r in rows]
     return jsonify({"tournaments": [tournament_json(r, None, full=True) for r in rows]})
 
 @app.route("/admin/api/tournaments", methods=["POST"])
@@ -1290,20 +1362,69 @@ def admin_create():
     e = require_admin()
     if e: return e
     d = body()
-    preset = d.get("preset", "classico")
-    if preset == "classico":
-        data = classic_data(d.get("name") or "Torneio Clássico", d.get("maps") or list(ALL_MAPS),
-                            int(d.get("startInHours") or 1), int(d.get("rounds") or 5))
-        name = d.get("name") or "Torneio Clássico"
-    else:
-        data = d.get("data") or classic_data(d.get("name") or "Torneio")
-        name = d.get("name") or "Torneio"
-    start = d.get("time") or now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
+    if not isinstance(d, dict):
+        return err(400, "Envie os dados do torneio em JSON.", "invalid_tournament", 400)
+    try:
+        name = str(d.get("name") or "Torneio Clássico").strip() or "Torneio Clássico"
+        rounds = int(d.get("rounds") or 5)
+        gems = int(d.get("gems", d.get("gemPrize", 0)) or 0)
+        if rounds < 1 or rounds > 10:
+            raise ValueError("A quantidade de rounds deve ficar entre 1 e 10.")
+        if gems < 0 or gems > 2_000_000_000:
+            raise ValueError("A quantidade de gemas deve ficar entre 0 e 2.000.000.000.")
+        region = str(d.get("region") or d.get("RegionServer") or "SA").upper()
+        valid_regions = {r["code"] for r in photon_region_options()}
+        if region not in valid_regions:
+            raise ValueError("Selecione uma região Photon disponível.")
+        image_url = str(d.get("imageUrl") or d.get("image") or "").strip()
+        if len(image_url) > 2048 or (image_url and
+                (urlparse(image_url).scheme not in ("http", "https") or not urlparse(image_url).netloc)):
+            raise ValueError("A imagem precisa ser uma URL pública HTTP ou HTTPS válida.")
+        requested_start = d.get("startAt") or d.get("time")
+        if requested_start:
+            start_dt = parse_panel_datetime(requested_start)
+        else:
+            start_dt = datetime.now(timezone.utc) + timedelta(hours=int(d.get("startInHours") or 1))
+        if not start_dt:
+            start_dt = datetime.now(timezone.utc) + timedelta(hours=1)
+        start = now_iso(start_dt)
+        registration = d.get("registrationOpens") or start
+        registration_dt = parse_panel_datetime(registration)
+        if registration_dt:
+            registration = now_iso(registration_dt)
+        if d.get("status") is None:
+            status = 5 if start_dt <= datetime.now(timezone.utc) else 0
+        else:
+            status = int(d["status"])
+        data = classic_data(name, d.get("maps") or list(ALL_MAPS),
+                            int(d.get("startInHours") or 1), rounds, region=region,
+                            image_url=image_url, gems=gems, start_at=start_dt)
+    except (TypeError, ValueError) as exc:
+        return err(400, str(exc), "invalid_tournament", 400)
+    if d.get("preset", "classico") == "classico" and name == "Torneio Clássico":
+        existing = db().execute(
+            "SELECT * FROM tournaments WHERE name=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+        if existing:
+            signups = db().execute(
+                "SELECT COUNT(*) c FROM tournament_signups WHERE tournament_id=?",
+                (existing["id"],)).fetchone()["c"]
+            if signups:
+                return err(409, "O Torneio Clássico já tem inscritos; use outro nome para publicar um novo.",
+                           "classic_has_signups", 409)
+            db().execute(
+                "UPDATE tournaments SET type=?,status=?,data=?,time=?,invitation_opens=?,invitation_closes=?,registration_opens=?,round_count=? WHERE id=?",
+                (int(d.get("type") or 0), status, json.dumps(data), start,
+                 d.get("invitationOpens") or registration, d.get("invitationCloses") or start,
+                 registration, rounds, existing["id"]))
+            db().commit()
+            row = get_tournament(existing["id"])
+            return jsonify({"ok": True, "updated": True,
+                            "tournament": tournament_json(row, None, full=True)}), 200
     cur = db().execute(
         "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (name, int(d.get("type") or 0), int(d.get("status") or 5), json.dumps(data), start,
-         d.get("invitationOpens") or start, d.get("invitationCloses") or start, d.get("registrationOpens") or start,
-         int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, int(d.get("rounds") or 5), 1,
+        (name, int(d.get("type") or 0), status, json.dumps(data), start,
+         d.get("invitationOpens") or registration, d.get("invitationCloses") or start, registration,
+         int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, rounds, 1,
          1 if d.get("isAdmin", True) else 0, now_iso()))
     db().commit()
     row = get_tournament(cur.lastrowid)
@@ -1348,46 +1469,74 @@ def admin_maps():
     if e: return e
     return jsonify({"maps": ALL_MAPS, "total": len(ALL_MAPS)})
 
+@app.route("/admin/api/regions", methods=["GET"])
+def admin_regions():
+    e = require_admin()
+    if e: return e
+    regions = photon_region_options()
+    return jsonify({"regions": regions, "default": "SA" if any(r["code"] == "SA" for r in regions) else (regions[0]["code"] if regions else "")})
+
 PANEL_HTML = r"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
-<title>Stumble Past — Painel de Torneio</title>
-<style>body{font-family:system-ui;background:#0f1226;color:#e8eaf6;margin:0;padding:24px}
-.card{background:#1b1f3a;border-radius:12px;padding:16px;margin-bottom:16px}
-input,select,button{padding:8px;border-radius:8px;border:1px solid #39406e;background:#12152c;color:#fff}
-button{background:#5b6cff;cursor:pointer;font-weight:600}button.danger{background:#c0392b}
-table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2f55;text-align:left}
-.badge{padding:2px 8px;border-radius:99px;background:#39406e;font-size:12px}code{background:#12152c;padding:2px 6px;border-radius:6px}
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Stumble Past — Painel Backbone</title>
+<style>
+:root{color-scheme:dark}body{font-family:system-ui;background:#0f1226;color:#e8eaf6;margin:0;padding:24px;max-width:1200px;margin-inline:auto}
+.card{background:#1b1f3a;border:1px solid #2a2f55;border-radius:14px;padding:20px;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.field{display:flex;flex-direction:column;gap:6px}
+input,select,button{box-sizing:border-box;width:100%;padding:10px;border-radius:8px;border:1px solid #39406e;background:#12152c;color:#fff}
+button{background:#5b6cff;cursor:pointer;font-weight:650}button.danger{background:#c0392b}.note{color:#bac1e8;font-size:13px;line-height:1.45}
+table{width:100%;border-collapse:collapse;overflow:auto}td,th{padding:9px;border-bottom:1px solid #2a2f55;text-align:left;vertical-align:middle}
+.badge{padding:3px 8px;border-radius:99px;background:#39406e;font-size:12px;white-space:nowrap}code{background:#12152c;padding:2px 6px;border-radius:6px}
+#preview{display:none;max-width:260px;max-height:120px;object-fit:cover;border-radius:8px;margin-top:8px}.actions{display:flex;gap:6px}.actions button{width:auto;white-space:nowrap}
+@media(max-width:650px){body{padding:12px}.table-wrap{overflow-x:auto}table{min-width:820px}}
 </style></head><body>
-<h1>🏆 Stumble Past — Painel de Torneio (Backbone)</h1>
-<div class="card"><span id="stats"></span> <small>(painel liberado — sem ADMIN_TOKEN)</small></div>
-<div class="card"><h3>Criar torneio clássico (todos os mapas)</h3>
-<label>Nome <input id="name" value="Torneio Clássico"></label>
-<label>Rounds <input id="rounds" type="number" value="5" style="width:60px"></label>
-<label>Inicia em (h) <input id="hours" type="number" value="1" style="width:60px"></label>
-<button onclick="createT()">Criar e enviar ao jogo</button>
-<p><small>Preset: <code>overrideLevelIds</code> = todos os <span id="nmaps"></span> mapas, <code>excludeLevelIds</code> vazio, status <b>Running (5)</b>.</small></p>
-<div id="maps"></div></div>
-<div class="card"><h3>Torneios</h3><table><thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Inscritos</th><th>Ações</th></tr></thead>
-<tbody id="list"></tbody></table></div>
+<h1>Stumble Past — Painel da Backbone</h1>
+<div class="card"><strong id="stats"></strong><p class="note">O botão publica o torneio nesta Backbone; ele aparece ao jogo em <code>tournamentGetList</code>.</p></div>
+<div class="card"><h2>Publicar torneio clássico</h2>
+<div class="grid">
+  <label class="field">Nome <input id="name" value="Torneio Clássico" maxlength="80"></label>
+  <label class="field">Rounds <input id="rounds" type="number" min="1" max="10" value="5"></label>
+  <label class="field">Região Photon <select id="region"><option value="SA">Carregando regiões…</option></select></label>
+  <label class="field">Horário de início <input id="startAt" type="datetime-local" required></label>
+  <label class="field">Prêmio para o 1º lugar (gemas) <input id="gems" type="number" min="0" max="2000000000" value="0"></label>
+  <label class="field">Imagem/banner — URL pública <input id="imageUrl" type="url" placeholder="https://.../torneio.png"></label>
+</div>
+<img id="preview" alt="Prévia da imagem do torneio">
+<p class="note">Use um link público HTTP/HTTPS para a imagem. Torneios com horário futuro ficam agendados e passam a Running (5) na primeira consulta após o horário. Selecione um horário atual/passado para iniciar imediatamente. O valor de gemas é publicado como prêmio no payload do torneio; este backend não credita gemas automaticamente ao vencedor.</p>
+<button id="publish" onclick="createT()">Publicar torneio clássico na Backbone</button>
+<p class="note">Preset clássico: todos os <span id="nmaps"></span> mapas, <code>excludeLevelIds</code> vazio.</p><div id="maps"></div></div>
+<div class="card"><h2>Torneios publicados</h2><div class="table-wrap"><table><thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Região</th><th>Início</th><th>Prêmio</th><th>Inscritos</th><th>Ações</th></tr></thead><tbody id="list"></tbody></table></div></div>
 <script>
 const H=()=>({'Content-Type':'application/json'});
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function localAfterOneHour(){const d=new Date(Date.now()+3600000);d.setMinutes(d.getMinutes()-d.getTimezoneOffset());document.getElementById('startAt').value=d.toISOString().slice(0,16);}
+function regionOf(t){const d=t.data||t.tournamentData||{};const s=d.setting||{};return s.RegionServer||s.regionServer||'—';}
+function gemOf(t){const d=t.data||t.tournamentData||{};const r=((((d.prizeSetting||{}).reward)||[])[0]||{}).items||[];const g=r.find(x=>String(x.typeInfo||'').toLowerCase()==='gems');return g?g.max:0;}
+function statusOf(t){return ({0:'Agendado',1:'Convite aberto',2:'Inscrição fechada',3:'Finalizado',4:'Cancelado',5:'Running'})[t.status]||String(t.status);}
+async function loadRegions(){const r=await fetch('/admin/api/regions').then(x=>x.json()).catch(()=>({regions:[]}));const sel=document.getElementById('region');sel.innerHTML=(r.regions||[]).map(x=>`<option value="${esc(x.code)}">${esc(x.name)} (${esc(x.code)})</option>`).join('')||'<option value="SA">América do Sul (SA)</option>';if(r.default)sel.value=r.default;}
+function previewImage(){const url=document.getElementById('imageUrl').value.trim(),img=document.getElementById('preview');img.style.display=url?'block':'none';if(url)img.src=url;else img.removeAttribute('src');}
 async function load(){
-  const s=await (await fetch('/admin/api/stats',{headers:H()})).json().catch(()=>({}));
-  document.getElementById('stats').textContent=s.users!==undefined?`👥 ${s.users} usuários · 🏟 ${s.tournaments} torneios · 🗺 ${s.maps} mapas`:'';
+  const s=await fetch('/admin/api/stats',{headers:H()}).then(x=>x.json()).catch(()=>({}));
+  document.getElementById('stats').textContent=s.users!==undefined?`${s.users} usuários · ${s.tournaments} torneios · ${s.maps} mapas`:'';
   document.getElementById('nmaps').textContent=s.maps||'';
-  const m=await (await fetch('/admin/api/maps',{headers:H()})).json().catch(()=>({maps:[]}));
-  document.getElementById('maps').innerHTML=(m.maps||[]).map(x=>`<span class="badge">${x}</span>`).join(' ');
-  const d=await (await fetch('/admin/api/tournaments',{headers:H()})).json().catch(()=>({tournaments:[]}));
-  document.getElementById('list').innerHTML=(d.tournaments||[]).map(t=>`<tr><td>${t.id}</td><td>${t.name}</td><td><span class="badge">${t.status}</span></td><td>${t.currentInvites}</td>
-  <td><button onclick="setStatus(${t.id},5)">Abrir</button> <button onclick="setStatus(${t.id},3)">Encerrar</button> <button class="danger" onclick="del(${t.id})">Excluir</button></td></tr>`).join('')||'<tr><td colspan="5">Nenhum torneio ainda.</td></tr>';
+  const m=await fetch('/admin/api/maps',{headers:H()}).then(x=>x.json()).catch(()=>({maps:[]}));
+  document.getElementById('maps').innerHTML=(m.maps||[]).map(x=>`<span class="badge">${esc(x)}</span>`).join(' ');
+  const d=await fetch('/admin/api/tournaments',{headers:H()}).then(x=>x.json()).catch(()=>({tournaments:[]}));
+  document.getElementById('list').innerHTML=(d.tournaments||[]).map(t=>`<tr><td>${esc(t.id)}</td><td>${esc(t.name)}</td><td><span class="badge">${esc(statusOf(t))}</span></td><td>${esc(regionOf(t))}</td><td>${esc(t.time||'—')}</td><td>${esc(gemOf(t))}</td><td>${esc(t.currentInvites||0)}</td><td><div class="actions"><button onclick="setStatus(${Number(t.id)},5)">Abrir</button><button onclick="setStatus(${Number(t.id)},3)">Encerrar</button><button class="danger" onclick="del(${Number(t.id)})">Excluir</button></div></td></tr>`).join('')||'<tr><td colspan="8">Nenhum torneio ainda.</td></tr>';
 }
 async function createT(){
-  const body={preset:'classico',name:document.getElementById('name').value,rounds:+document.getElementById('rounds').value,startInHours:+document.getElementById('hours').value,status:5};
-  const r=await (await fetch('/admin/api/tournaments',{method:'POST',headers:H(),body:JSON.stringify(body)})).json();
-  alert(r.ok?'Torneio criado! ID '+r.tournament.id+' — já aparece no jogo via tournamentGetList.':'Erro: '+JSON.stringify(r)); load();
+  const start=document.getElementById('startAt').value;
+  if(!start){alert('Escolha o horário de início.');return;}
+  const button=document.getElementById('publish');button.disabled=true;button.textContent='Publicando…';
+  try{
+    const payload={preset:'classico',name:document.getElementById('name').value,rounds:Number(document.getElementById('rounds').value),region:document.getElementById('region').value,startAt:new Date(start).toISOString(),gems:Number(document.getElementById('gems').value||0),imageUrl:document.getElementById('imageUrl').value.trim()};
+    const response=await fetch('/admin/api/tournaments',{method:'POST',headers:H(),body:JSON.stringify(payload)});const r=await response.json();
+    if(!response.ok||!r.ok)throw new Error(r.errorMessage||r.error||'Falha ao publicar torneio.');
+    alert(`Torneio publicado na Backbone. ID ${r.tournament.id}. Região ${payload.region}.`);await load();
+  }catch(e){alert('Não foi possível publicar: '+e.message);}finally{button.disabled=false;button.textContent='Publicar torneio clássico na Backbone';}
 }
 async function setStatus(id,st){await fetch(`/admin/api/tournaments/${id}/status`,{method:'POST',headers:H(),body:JSON.stringify({status:st})});load();}
 async function del(id){if(confirm('Excluir torneio '+id+'?')){await fetch(`/admin/api/tournaments/${id}`,{method:'DELETE',headers:H()});load();}}
-load();
+document.getElementById('imageUrl').addEventListener('input',previewImage);localAfterOneHour();loadRegions();load();
 </script></body></html>"""
 
 @app.route("/painel/", methods=["GET"])
@@ -1408,7 +1557,7 @@ def health():
         "POST /api/v1/tournamentPartyJoinByCode","POST /api/v1/tournamentPartyRemoveUser",
         "POST /api/v1/gameSessionCreate","POST /api/v1/gameSessionSetResult",
         "POST /photon/auth","POST /login",
-        "GET /painel/","GET/POST/DELETE /admin/api/tournaments"]
+        "GET /painel/","GET/POST/DELETE /admin/api/tournaments","GET /admin/api/regions"]
     routes = login_routes if LOGIN_ONLY else login_routes + backbone_routes
     return jsonify({"ok": True, "role": SERVICE_ROLE, "loginOnly": LOGIN_ONLY,
                     "photon": "apk", "routes": routes})

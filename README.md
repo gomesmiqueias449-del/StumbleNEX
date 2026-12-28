@@ -13,10 +13,13 @@ Login com as mesmas rotas do APK + Backbone de torneio com as mesmas rotas do AP
 `POST /api/v1/gameSessionCreate | gameSessionSetResult`
 
 ## Painel (sem token)
-`GET /painel/` → criar o Torneio Clássico (todos os 36 mapas em `overrideLevelIds`, status Running),
-abrir/encerrar/excluir, ver stats — direto, sem login/token.
+`GET /painel/` → publicar/atualizar o Torneio Clássico na Backbone com todos os 36 mapas,
+região Photon disponível, URL pública da imagem, quantidade de gemas no prêmio do 1º lugar
+e data/hora de início. Torneios futuros ficam agendados e passam a Running na primeira consulta
+após o horário. O prêmio é metadado entregue ao jogo; o backend ainda não credita gemas automaticamente.
 API: `GET/POST /admin/api/tournaments`, `POST /admin/api/tournaments/<id>/status`,
-`DELETE /admin/api/tournaments/<id>`, `GET /admin/api/stats`, `GET /admin/api/maps` (liberadas).
+`DELETE /admin/api/tournaments/<id>`, `GET /admin/api/stats`, `GET /admin/api/maps`,
+`GET /admin/api/regions` (liberadas).
 
 ## Rodar
 ```bash
