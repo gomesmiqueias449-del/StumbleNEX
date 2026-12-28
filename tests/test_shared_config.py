@@ -46,6 +46,17 @@ class SharedConfigSplitTests(unittest.TestCase):
             self.assertGreaterEqual(len(round_data["RandomLevels"]), 2)
             self.assertTrue(set(round_data["RandomLevels"]).issubset(allowed))
 
+    def test_login_overlay_has_quick_match_event(self):
+        events = [e for e in LOGIN["GameEvents"] if e["Id"] == "EventoPartidaRapidaSA"]
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertTrue(event["Visible"])
+        self.assertTrue(event["ActiveOnRuntime"])
+        self.assertEqual(len(event["EventRounds"]), 1)
+        self.assertEqual(event["EventRounds"][0]["Winners"], 1)
+        allowed = {row["LevelID"] for row in LOGIN["RoundLevels_v2"] if "android" in row["Platforms"]}
+        self.assertTrue(set(event["EventRounds"][0]["RandomLevels"]).issubset(allowed))
+
 
 if __name__ == "__main__":
     unittest.main()
