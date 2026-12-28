@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -68,6 +69,37 @@ class AuthRouteTests(unittest.TestCase):
         response = self.client.get("/photon/auth", query_string={"token": foreign})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["ResultCode"], 1)
+
+    def test_photon_auth_accepts_raw_token_body(self):
+        # Regressao: o Photon manda o AuthGetParameters do cliente como corpo
+        # cru "token=<jwt>" (text/plain, nao form). Sem extrair o JWT dessa
+        # string o header vira "token=eyJ..." e o /photon/auth responde
+        # ResultCode 2, derrubando a partida com "Desconectado".
+        login = self.client.post("/user/login", json={"DeviceId": "test-device-raw-001"})
+        self.assertEqual(login.status_code, 200)
+        jwt = login.get_json()["User"]["PhotonJwt"]
+        response = self.client.post(
+            "/photon/auth", data="token=" + jwt, content_type="text/plain")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["ResultCode"], 1)
+
+    def test_user_get_remaps_access_token_from_other_service(self):
+        # Regressao: o accessToken do login carrega sub = id no banco do
+        # login. Na Backbone esse id nao existe, entao o bearer() remapeia
+        # pelo deviceId para o usuario local antes de responder o userGet.
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-cross-001",
+                  "nickName": "Cross Player"})
+        self.assertEqual(login.status_code, 200)
+        access = login.get_json()["accessToken"]
+
+        foreign = backend.make_access(999999, "test-device-cross-001")
+        response = self.client.post(
+            "/api/v1/userGet", json={},
+            headers={"Authorization": f"Bearer {json.dumps(foreign) if isinstance(foreign, dict) else foreign}"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["deviceId"], "test-device-cross-001")
 
 
 if __name__ == "__main__":

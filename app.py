@@ -250,7 +250,18 @@ def bearer():
     if not a.lower().startswith("bearer "): return None
     tok = a[7:].strip()
     p = verify_access(tok)
-    if p: return p
+    if p:
+        # Login e Backbone sao servicos separados com bancos proprios: o
+        # "sub" do accessToken e o id no banco do servico que emitiu o token.
+        # Ao usar token do login na Backbone, esse id nao existe no banco
+        # local (userGet retornava 404). Remapeia pelo deviceId, que e a
+        # identidade estavel do jogador nos dois bancos.
+        _dev = p.get("deviceId")
+        if _dev:
+            _row = db().execute("SELECT id, device_id FROM users WHERE device_id=?",
+                                (_dev,)).fetchone()
+            if _row: return {"sub": _row["id"], "deviceId": _row["device_id"]}
+        return p
     # PhotonJwt (HS256) do /user/login: o cliente v0.46 usa esse token como
     # Bearer no /user/inventory/selection. Sem reconhecê-lo, a seleção cai
     # no fallback anônimo (userId 0) e o cliente para depois da seleção.
@@ -645,7 +656,13 @@ def _verify_photon_common():
                 if r:
                     return r
         elif isinstance(obj, str) and "." in obj:
-            return obj.strip()
+            # Corpo cru do Photon: o cliente manda AuthGetParameters/AuthPostData
+            # como "token=<jwt>" (texto puro, nao form). Extrair o JWT por
+            # regex em vez de devolver a string inteira, senao o header do
+            # JWT fica "token=eyJ..." e a assinatura nunca confere
+            # (ResultCode 2 e a partida nao inicia).
+            _m = re.search(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", obj)
+            return _m.group(0) if _m else obj.strip()
         return ""
 
     token = (request.headers.get("Authorization") or "").strip()
