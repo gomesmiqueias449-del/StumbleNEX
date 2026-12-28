@@ -28,6 +28,15 @@ import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, g, Response
 
+# SERVICE_ROLE separa os dois servicos Render que rodam este mesmo codigo:
+#   SERVICE_ROLE=login     -> so login (sem torneio, sem painel, sem /photon/auth)
+#   SERVICE_ROLE=backbone  -> torneio/painel (comportamento completo, padrao)
+# O Photon fica no APK (libgztxx7): ela le o PhotonJwt da resposta de login e
+# configura o Custom Auth na conexao. Este backend so emite o JWT no login;
+# a validacao do Photon acontece no servico Photon (dashboard), nao aqui.
+SERVICE_ROLE = (os.environ.get("SERVICE_ROLE") or "backbone").strip().lower()
+LOGIN_ONLY = SERVICE_ROLE in ("login", "login-only", "auth")
+BACKBONE_ONLY = SERVICE_ROLE in ("backbone", "tournament", "torneio")
 PORT = int(os.environ.get("PORT", "8000"))
 DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
 SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
@@ -667,11 +676,19 @@ def _verify_photon_common():
 
 @app.route("/photon/auth", methods=["GET", "POST"])
 def photon_auth():
+    # Modo login-only: o Photon fica no APK (lib le o PhotonJwt do login e
+    # configura o Custom Auth). Sem endpoint de validacao neste servico.
+    if LOGIN_ONLY:
+        return jsonify({"errorCode": 404, "errorMessage": "Photon fica no APK; este servico e so login.",
+                        "errorReference": "login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/login", methods=["GET", "POST"])
 def login_alias():
     # alias usado por algumas builds (LOGIN FIX das backends públicas)
+    if LOGIN_ONLY:
+        return jsonify({"errorCode": 404, "errorMessage": "Photon fica no APK; este servico e so login.",
+                        "errorReference": "login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/api/v1/userConnect", methods=["POST"])
@@ -733,6 +750,20 @@ def porter():
     tok = make_access(0, request.headers.get("X-Device-Id","porter"))
     return jsonify({"redirect_uri": qs["redirect_uri"],
                     "fragment": f"access_token={json.dumps(tok)}&token_type=Bearer&expires_in={ACCESS_TTL}&state={qs['state']}"})
+
+# ---------------------------------------------------------------- modo login-only
+# No servico de login (SERVICE_ROLE=login) so ficam as rotas de login acima.
+# Torneio/painel/GameSession so existem na Backbone (SERVICE_ROLE=backbone).
+_BACKBONE_PREFIXES = ("/api/v1/tournament", "/api/v2/tournament",
+                      "/api/v1/gameSession", "/admin/", "/painel")
+
+@app.before_request
+def _login_only_guard():
+    if LOGIN_ONLY and request.path.startswith(_BACKBONE_PREFIXES):
+        return jsonify({"errorCode": 404,
+                        "errorMessage": "Este servico e so login. Torneio fica na Backbone.",
+                        "errorReference": "login_only"}), 404
+    return None
 
 # ---------------------------------------------------------------- torneio (Backbone igual ao APK)
 # Status: -1 Unknown, 0 NotStarted, 1 InvitationOpen, 2 InvitationClose, 3 Finished, 4 Canceled, 5 Running
@@ -1140,6 +1171,24 @@ def panel(): return Response(PANEL_HTML, mimetype="text/html")
 
 @app.route("/health", methods=["GET"])
 def health():
+    login_routes = [
+        "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userConnect",
+        "POST /api/v1/refreshAccessToken","POST /api/v1/userGet","POST /api/v1/userChangeNick","POST /api/v1/userReport",
+        "GET /oauth2/auth","POST /user/login","GET /hash","GET /Shared.json"]
+    backbone_routes = [
+        "POST /api/v2/tournamentGetList","POST /api/v2/tournamentGetData","POST /api/v2/tournamentPartyCreateInvite",
+        "POST /api/v1/tournamentGetScores","POST /api/v1/tournamentGetMatches","POST /api/v1/tournamentGetMatchesByIds",
+        "POST /api/v1/tournamentMatchGetGameSessions","POST /api/v1/tournamentSignup","POST /api/v1/tournamentProcessInvite",
+        "POST /api/v1/tournamentPartyAcceptInvite","POST /api/v1/tournamentPartyCreateCode",
+        "POST /api/v1/tournamentPartyJoinByCode","POST /api/v1/tournamentPartyRemoveUser",
+        "POST /api/v1/gameSessionCreate","POST /api/v1/gameSessionSetResult",
+        "POST /photon/auth","POST /login",
+        "GET /painel/","GET/POST/DELETE /admin/api/tournaments"]
+    routes = login_routes if LOGIN_ONLY else login_routes + backbone_routes
+    return jsonify({"ok": True, "role": SERVICE_ROLE, "loginOnly": LOGIN_ONLY,
+                    "photon": "apk", "routes": routes})
+
+def _health_old():
     return jsonify({"ok": True, "routes": [
         "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userLoginExternal","POST /api/v1/userConnect",
         "POST /api/v1/refreshAccessToken","POST /api/v1/userGet","POST /api/v1/userChangeNick","POST /api/v1/userReport",
@@ -1158,6 +1207,8 @@ def seed_tournament():
     """Garante o torneio clássico na lista: se a tabela estiver vazia (ex.: deploy
     novo no Render free, que apaga o data.db), cria um torneio Running com todos
     os mapas. Não duplica se já existir algum torneio."""
+    if LOGIN_ONLY:
+        return  # login nao cria torneio; isso e da Backbone
     try:
         with app.app_context():
             total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
