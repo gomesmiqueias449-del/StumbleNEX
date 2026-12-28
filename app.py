@@ -28,6 +28,8 @@ import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, g, Response
 from urllib.parse import urlparse
+from urllib.request import Request as UrlRequest, urlopen
+from urllib.error import HTTPError, URLError
 
 # SERVICE_ROLE separa os dois servicos Render que rodam este mesmo codigo:
 #   SERVICE_ROLE=login     -> so login (sem torneio, sem painel, sem /photon/auth)
@@ -40,6 +42,8 @@ LOGIN_ONLY = SERVICE_ROLE in ("login", "login-only", "auth") or \
     os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1", "true", "yes"}
 BACKBONE_ONLY = SERVICE_ROLE in ("backbone", "tournament", "torneio")
 PORT = int(os.environ.get("PORT", "8000"))
+BACKBONE_URL = (os.environ.get("BACKBONE_URL") or
+                "https://stumble-past-backbone.onrender.com").rstrip("/")
 DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
 SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
 # Segredo do PhotonJwt (HS256). No Render, defina PHOTON_JWT_SECRET (ou LEAGUE_SALT).
@@ -941,9 +945,35 @@ def porter():
 _BACKBONE_PREFIXES = ("/api/v1/tournament", "/api/v2/tournament",
                       "/api/v1/gameSession", "/admin/", "/painel")
 
+def proxy_tournament_request():
+    """Encaminha somente APIs de torneio/sessão ao serviço Backbone."""
+    target = BACKBONE_URL + request.full_path.rstrip("?")
+    headers = {}
+    for key in ("Authorization", "Content-Type", "Accept", "User-Agent"):
+        value = request.headers.get(key)
+        if value:
+            headers[key] = value
+    outgoing = UrlRequest(target, data=request.get_data(cache=True) or None,
+                          headers=headers, method=request.method)
+    try:
+        with urlopen(outgoing, timeout=25) as upstream:
+            body = upstream.read()
+            content_type = upstream.headers.get("Content-Type", "application/json")
+            return Response(body, status=upstream.status, content_type=content_type)
+    except HTTPError as exc:
+        body = exc.read()
+        content_type = exc.headers.get("Content-Type", "application/json")
+        return Response(body, status=exc.code, content_type=content_type)
+    except (URLError, TimeoutError) as exc:
+        app.logger.error("backbone proxy failed path=%s error=%s", request.path, exc)
+        return jsonify({"errorCode": 503, "errorMessage": "Backbone indisponível.",
+                        "errorReference": "backbone_proxy_unavailable"}), 503
+
 @app.before_request
 def _login_only_guard():
     if LOGIN_ONLY and request.path.startswith(_BACKBONE_PREFIXES):
+        if not app.testing and request.path.startswith(("/api/v1/tournament", "/api/v2/tournament", "/api/v1/gameSession")):
+            return proxy_tournament_request()
         return jsonify({"errorCode": 404,
                         "errorMessage": "Este servico e so login. Torneio fica na Backbone.",
                         "errorReference": "login_only"}), 404
