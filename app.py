@@ -665,14 +665,12 @@ def _verify_photon_common():
     decoded = verify_photon_jwt(token)
     if not decoded:
         return jsonify({"ResultCode": 2, "Message": "Authentication failed. Wrong credentials."})
-    row = db().execute("SELECT * FROM users WHERE device_id=?", (decoded.get("deviceId"),)).fetchone()
-    if row is None:
-        # aceita pelo payload mesmo sem usuário local (device ainda não logou aqui)
-        return jsonify({"ResultCode": 1, "UserId": token})
-    user = legacy_user(row, decoded.get("deviceId") or row["device_id"])
-    if (decoded.get("stumbleId") != user["stumbleId"] or decoded.get("deviceId") != user["deviceId"]
-            or decoded.get("username") != user["username"]):
-        return jsonify({"ResultCode": 2, "Message": "Authentication failed. Wrong credentials."})
+    # Assinatura (HS256) + validade ja foram conferidas em verify_photon_jwt.
+    # NAO comparar stumbleId/username com o usuario local: login e Backbone
+    # sao servicos separados com bancos proprios, entao o mesmo device tem
+    # user_id/stumbleId diferentes em cada um. Comparar aqui rejeitava o
+    # PhotonJwt emitido pelo servico de login (ResultCode 2) e a partida
+    # nunca iniciava. JWT assinado e nao expirado = autenticado.
     return jsonify({"ResultCode": 1, "UserId": token})
 
 @app.route("/photon/auth", methods=["GET", "POST"])

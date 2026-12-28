@@ -58,6 +58,17 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(photon_response.status_code, 200)
         self.assertEqual(photon_response.get_json()["ResultCode"], 1)
 
+    def test_photon_auth_accepts_jwt_from_other_service_db(self):
+        # Regressao: login e Backbone tem bancos separados; o mesmo device
+        # gera stumbleId diferente em cada servico. Um PhotonJwt assinado e
+        # valido emitido pelo outro servico NAO pode ser rejeitado por
+        # comparar com o usuario local (era isso que impedia a partida).
+        foreign = backend.make_photon_jwt(
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "test-device-photon-001", "OutroNick")
+        response = self.client.get("/photon/auth", query_string={"token": foreign})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["ResultCode"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
