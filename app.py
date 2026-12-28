@@ -24,12 +24,14 @@ Painel (SEM token — liberado):
 
 Uso: PORT=8000 python3 app.py   # sem ADMIN_TOKEN
 """
-import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
+import base64, hashlib, hmac, json, os, re, secrets, sqlite3, sys, time, uuid, string
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, g, Response
 from urllib.parse import urlparse
 from urllib.request import Request as UrlRequest, urlopen
 from urllib.error import HTTPError, URLError
+
+import wheel
 
 # SERVICE_ROLE separa os dois servicos Render que rodam este mesmo codigo:
 #   SERVICE_ROLE=login     -> login + Custom Auth do Photon
@@ -158,6 +160,8 @@ def init_db():
       tournament_id INTEGER, match_id INTEGER, user_id INTEGER, level_id TEXT,
       result TEXT, created_at TEXT);
     """)
+    # Migracao idempotente da roleta (carteira, itens, estado e giros).
+    wheel.create_tables(c)
     c.commit(); c.close()
 
 # ---------------------------------------------------------------- utils
@@ -349,6 +353,10 @@ def bearer():
                                 (_dev,)).fetchone()
             if _row: return {"sub": _row["id"], "deviceId": _row["device_id"]}
         return p
+    # PhotonJwt so pertence ao servico Login: a Backbone nao depende do
+    # Photon Auth e nao valida esse token.
+    if not LOGIN_ONLY:
+        return None
     # PhotonJwt (HS256) do /user/login: o cliente v0.46 usa esse token como
     # Bearer no /user/inventory/selection. Sem reconhecê-lo, a seleção cai
     # no fallback anônimo (userId 0) e o cliente para depois da seleção.
@@ -557,7 +565,40 @@ def verify_photon_jwt(token):
     except Exception:
         return None
 
-def legacy_user(row, device_id):
+def _shared_path():
+    return _SHARED_LOGIN_PATH if os.path.exists(_SHARED_LOGIN_PATH) else _SHARED_PATH
+
+def default_balances():
+    if REVS_LOGIN_ONLY:
+        return {"coins": 500, "gems": 500, "remove_ads": 0, "dust": 0, "aec": 0}
+    return {"coins": 10000, "gems": 0, "remove_ads": 0, "dust": 0, "aec": 0}
+
+def _balance_entry(name, amount, last_given, seconds=0, max_amount=0, since=0):
+    return {"Amount": int(amount), "Name": name, "SecondsPerUnit": seconds, "MaxAmount": max_amount,
+            "SecondsSince": since, "name": name, "amount": int(amount), "secondsPerUnit": seconds,
+            "maxAmount": max_amount, "secondsSince": since, "lastGiven": last_given}
+
+def user_balances(row):
+    """Carteira persistida (SQLite) + giros calculados pelo servidor."""
+    conn = db()
+    wheel.ensure_wallet(conn, row["id"], default_balances())
+    conn.commit()
+    amounts = wheel.wallet_amounts(conn, row["id"])
+    try:
+        config = wheel.load_config(_shared_path())
+        free, ad = wheel.wheel_balances(conn, row["id"], config)
+        free_max, ad_max, cooldown = config.free_max, config.ad_max, config.ad_cooldown
+    except (OSError, ValueError, TypeError, KeyError):
+        free, ad, free_max, ad_max, cooldown = 1, 16, 1, 16, 900
+    created = row["created_at"]
+    last_spin = wheel.latest_spin_time(conn, row["id"]) or created
+    order = ["coins", "gems", "remove_ads", "dust", "aec"] + sorted(set(amounts) - {"coins", "gems", "remove_ads", "dust", "aec"})
+    entries = [_balance_entry(name, amounts.get(name, 0), created) for name in order]
+    entries.append(_balance_entry("default_free_spins", free, last_spin, 0, free_max))
+    entries.append(_balance_entry("default_free_ad_spins", ad, last_spin, cooldown, ad_max))
+    return entries
+
+def legacy_user(row, device_id, rewards=None):
     created = row["created_at"]; nick = row["nick"] or "PastPlayer"
     # Contrato real do APK 0.46 (global-metadata v27, typeDef User=11933):
     # propriedades PascalCase com tipos fixos; PhotonJwt fica DENTRO do User.
@@ -567,16 +608,12 @@ def legacy_user(row, device_id):
     # mantidas como extras (a lib nativa as lê pelo token; Newtonsoft ignora
     # extras no cliente Unity).
     _photon_jwt = make_photon_jwt(_stumble_id(row["id"], device_id), device_id, nick)
-    _coins_amount = 500 if REVS_LOGIN_ONLY else 10000
-    _gems_amount = 500 if REVS_LOGIN_ONLY else 0
-    _balances = [
-        {"Amount": _coins_amount, "Name": "coins", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "coins", "amount": _coins_amount, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
-        {"Amount": _gems_amount, "Name": "gems", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "gems", "amount": _gems_amount, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
-        {"Amount": 0, "Name": "remove_ads", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "remove_ads", "amount": 0, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
-    ]
+    _balances = user_balances(row)
+    _inventory = wheel.inventory(db(), row["id"]); db().commit()
+    _skins = _inventory.get("SKIN") or ["SKIN1", "SKIN2"]
+    _rewards = list(rewards or [])
+    _settings = {"FriendIsOnlinePush": True, "InvitedToPartyPush": True,
+                 "PartyInviteInGameToastNotification": True, "PartyInviteToastNotification": True}
     _battle_pass = battle_pass_for_user(row["id"])
     # Sem campo "color": COLOR1 não existe no Shared.json (0 ocorrências) e
     # o cliente travava em "Entrando..." logo após /user/inventory/selection.
@@ -589,12 +626,15 @@ def legacy_user(row, device_id):
         "StumbleId": _stumble_id(row["id"], device_id), "DeviceId": device_id,
         "Username": nick, "Country": "BR", "Region": "SA",
         "Token": _legacy_token(row["id"], device_id), "Version": "0.46", "VersionResult": "",
-        "Friends": [], "Skins": ["SKIN1", "SKIN2"], "SkinVariants": [], "Rewards": [],
+        "Friends": [], "Skins": _skins, "SkinVariants": [], "Rewards": _rewards,
+        "RewardID": "deprecated", "LastLuckySpin": wheel.latest_spin_time(db(), row["id"]) or created,
+        "Settings": _settings, "MyOwnCode": "",
         "Balances": _balances, "Created": created, "LastLogin": created,
         "SkillRating": 0, "Crowns": 0, "HiddenRating": 0, "Experience": 0,
         "NewsVersion": 0, "AvailableNewsVersion": 0, "LatestNewsIdBackend": 0,
-        "Emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
-        "Animations": ["animation1"], "Footsteps": ["footsteps_smoke"],
+        "Emotes": _inventory.get("EMOTE") or [],
+        "Animations": _inventory.get("ANIMATION") or ["animation1"],
+        "Footsteps": _inventory.get("FOOTSTEPS") or ["footsteps_smoke"],
         # O cliente 0.46 desserializa estes campos legados antes de abrir o
         # lobby. As recompensas completas continuam no Shared.json e no
         # objeto BattlePass; manter as listas legadas simples evita travar a
@@ -603,7 +643,7 @@ def legacy_user(row, device_id):
         "PassTokens": _battle_pass["PassTokens"],
         "FreePassRewards": [], "PremiumPassRewards": [],
         "KidFriendlyMode": 0, "TermsOfServiceAccepted": True, "SegmentedFeaturesEnabled": [],
-        "BattlePass": _battle_pass, "SecondsSinceCreated": 0, "RewardID": "",
+        "BattlePass": _battle_pass, "SecondsSinceCreated": 0,
         "PhotonJwt": _photon_jwt,
         # --- Legado (lib nativa / builds antigas): mantido por compatibilidade ---
         "_id": hashlib.sha256(f"oid:{row['id']}".encode()).hexdigest()[:24],
@@ -615,9 +655,9 @@ def legacy_user(row, device_id):
         "newsVersion": 0, "skillRating": 0, "experience": 0, "crowns": 0,
         "hiddenRating": 0, "isBanned": False,
         "friends": [], "sentFriendRequests": [], "receivedFriendRequests": [],
-        "skins": ["SKIN1", "SKIN2"],
-        "emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
-        "animations": ["animation1"], "footsteps": ["footsteps_smoke"],
+        "skins": _skins,
+        "emotes": _inventory.get("EMOTE") or [],
+        "animations": _inventory.get("ANIMATION") or ["animation1"], "footsteps": _inventory.get("FOOTSTEPS") or ["footsteps_smoke"],
         "hasBattlePass": False,
         "passTokens": _battle_pass["passTokens"],
         "freePassRewards": [], "premiumPassRewards": [],
@@ -896,21 +936,21 @@ def _verify_photon_common():
 def photon_auth():
     # Custom Auth pertence somente ao serviço Login. A Backbone não deve
     # validar nem depender do Photon; o cliente chama a URL do Login.
-    if BACKBONE_ONLY and not LOGIN_ONLY:
+    if not LOGIN_ONLY:
         return jsonify({"error": "photon_auth_login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/login", methods=["GET", "POST"])
 def login_alias():
     # alias usado por algumas builds (LOGIN FIX das backends públicas)
-    if BACKBONE_ONLY and not LOGIN_ONLY:
+    if not LOGIN_ONLY:
         return jsonify({"error": "photon_auth_login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/debug/photon-auth", methods=["GET"])
 def debug_photon_auth():
     # Diagnóstico disponível somente no serviço Login, que hospeda o Custom Auth.
-    if BACKBONE_ONLY and not LOGIN_ONLY:
+    if not LOGIN_ONLY:
         return jsonify({"error": "photon_auth_login_only"}), 404
     return jsonify({"attempts": list(reversed(_PHOTON_AUTH_ATTEMPTS))})
 
@@ -993,6 +1033,8 @@ def porter():
 # Torneio/painel/GameSession so existem na Backbone (SERVICE_ROLE=backbone).
 _BACKBONE_PREFIXES = ("/api/v1/tournament", "/api/v2/tournament",
                       "/api/v1/gameSession", "/admin/", "/painel")
+_LOGIN_ONLY_PATHS = ("/photon/auth", "/login", "/debug/photon-auth")
+_LOGIN_ONLY_PREFIXES = ("/economy/",)
 
 def proxy_tournament_request():
     """Encaminha somente APIs de torneio/sessão ao serviço Backbone."""
@@ -1027,6 +1069,12 @@ def _login_only_guard():
             return proxy_tournament_request()
         return jsonify({"errorCode": 404,
                         "errorMessage": "Este servico e so login. Torneio fica na Backbone.",
+                        "errorReference": "login_only"}), 404
+    # Backbone: Photon Auth, /login e economia (roleta) pertencem somente ao
+    # servico Login. Nao existe dependencia de Photon Auth na Backbone.
+    if not LOGIN_ONLY and (request.path in _LOGIN_ONLY_PATHS
+                           or request.path.startswith(_LOGIN_ONLY_PREFIXES)):
+        return jsonify({"errorCode": 404, "errorMessage": "Rota disponivel apenas no servico Login.",
                         "errorReference": "login_only"}), 404
     return None
 
@@ -1682,11 +1730,15 @@ def health():
         "POST /api/v1/tournamentPartyAcceptInvite","POST /api/v1/tournamentPartyCreateCode",
         "POST /api/v1/tournamentPartyJoinByCode","POST /api/v1/tournamentPartyRemoveUser",
         "POST /api/v1/gameSessionCreate","POST /api/v1/gameSessionSetResult",
-        "POST /photon/auth","POST /login",
         "GET /painel/","GET/POST/DELETE /admin/api/tournaments","GET /admin/api/regions"]
-    routes = login_routes if LOGIN_ONLY else login_routes + backbone_routes
+    if LOGIN_ONLY:
+        routes = login_routes + [
+            "GET/POST /economy/purchaseluckyspinwheel","GET/POST /economy/purchaseluckyspin",
+            "GET/POST /economy/luckyspin", "GET/POST /photon/auth","GET/POST /login"]
+    else:
+        routes = login_routes + backbone_routes
     return jsonify({"ok": True, "role": SERVICE_ROLE, "loginOnly": LOGIN_ONLY,
-                    "photon": "apk", "routes": routes})
+                    "photon": "login" if LOGIN_ONLY else "none", "routes": routes})
 
 def _health_old():
     return jsonify({"ok": True, "routes": [
@@ -1702,6 +1754,10 @@ def _health_old():
         "GET /painel/","GET/POST/DELETE /admin/api/tournaments"]})
 
 init_db()  # roda também sob gunicorn (Render), não só no __main__
+
+# Roleta (Lucky Spin Wheel): registrada no app de origem; o servico Login a
+# expoe via allowlist em revs_login.py. Backbone responde 404 (guard acima).
+wheel.register(app, sys.modules[__name__], _shared_path())
 
 def seed_tournament():
     """Garante o torneio clássico na lista: se a tabela estiver vazia (ex.: deploy

@@ -33,6 +33,11 @@ LOGIN_ROUTE_RULES = frozenset({
     "/photon/auth",
     "/login",
     "/debug/photon-auth",
+    # Roleta (Lucky Spin Wheel): giros pelo servico Login com persistencia
+    # atomica. O Backbone nao expoe economia/roleta.
+    "/economy/purchaseluckyspinwheel",
+    "/economy/purchaseluckyspin",
+    "/economy/luckyspin",
     # APIs de torneio/sessão entram pelo Login e são encaminhadas à Backbone.
     "/api/v2/tournamentGetList",
     "/api/v2/tournamentGetData",
