@@ -40,7 +40,9 @@ class RevsLoginTests(unittest.TestCase):
         auth = self.client.get("/photon/auth", query_string={"jwt": jwt})
         self.assertEqual(auth.status_code, 200)
         self.assertEqual(auth.get_json()["ResultCode"], 1)
-        self.assertNotIn("POST /api/v2/tournamentGetList", data["routes"])
+        # As APIs de torneio entram pelo Login, mas são encaminhadas à Backbone;
+        # painel/admin continuam fora da superfície pública.
+        self.assertIn("POST /api/v2/tournamentGetList", data["routes"])
         self.assertEqual(self.client.post("/api/v2/tournamentGetList", json={}).status_code, 404)
         self.assertEqual(self.client.get("/admin/api/tournaments").status_code, 404)
         self.assertEqual(self.client.post("/api/v1/gameSessionCreate", json={}).status_code, 404)

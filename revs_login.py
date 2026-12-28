@@ -33,12 +33,32 @@ LOGIN_ROUTE_RULES = frozenset({
     "/photon/auth",
     "/login",
     "/debug/photon-auth",
+    # APIs de torneio/sessão entram pelo Login e são encaminhadas à Backbone.
+    "/api/v2/tournamentGetList",
+    "/api/v2/tournamentGetData",
+    "/api/v1/tournamentGetScores",
+    "/api/v1/tournamentGetMatches",
+    "/api/v1/tournamentGetMatchesByIds",
+    "/api/v1/tournamentMatchGetGameSessions",
+    "/api/v1/tournamentSignup",
+    "/api/v1/tournamentProcessInvite",
+    "/api/v1/tournamentPartyCreateInvite",
+    "/api/v1/tournamentPartyAcceptInvite",
+    "/api/v1/tournamentPartyCreateCode",
+    "/api/v1/tournamentPartyJoinByCode",
+    "/api/v1/tournamentPartyRemoveUser",
+    "/api/v1/gameSessionCreate",
+    "/api/v1/gameSessionSetResult",
 })
+
+PROXY_ROUTE_RULES = frozenset(rule for rule in LOGIN_ROUTE_RULES
+                               if "tournament" in rule or "gameSession" in rule)
 
 
 def create_revs_app(source_app):
     """Build a Revs-only app by reusing vetted login handlers from app.py."""
     revs = Flask("Revs", static_folder=None)
+    proxy_handler = getattr(__import__("app"), "proxy_tournament_request")
 
     @revs.teardown_appcontext
     def close_revs_db(_error=None):
@@ -64,10 +84,13 @@ def create_revs_app(source_app):
         methods = sorted(rule.methods - {"HEAD", "OPTIONS"})
         if not methods:
             continue
+        view_func = (proxy_handler
+                     if rule.rule in PROXY_ROUTE_RULES
+                     else source_app.view_functions[rule.endpoint])
         revs.add_url_rule(
             rule.rule,
             endpoint=f"revs_{rule.endpoint}_{index}",
-            view_func=source_app.view_functions[rule.endpoint],
+            view_func=view_func,
             methods=methods,
             defaults=rule.defaults,
             strict_slashes=rule.strict_slashes,

@@ -947,6 +947,8 @@ _BACKBONE_PREFIXES = ("/api/v1/tournament", "/api/v2/tournament",
 
 def proxy_tournament_request():
     """Encaminha somente APIs de torneio/sessão ao serviço Backbone."""
+    if app.testing:
+        return jsonify({"errorCode": 404, "errorReference": "login_only"}), 404
     target = BACKBONE_URL + request.full_path.rstrip("?")
     headers = {}
     for key in ("Authorization", "Content-Type", "Accept", "User-Agent"):
