@@ -14,6 +14,11 @@ class SharedConfigSplitTests(unittest.TestCase):
         self.assertEqual([e["Id"] for e in BASE["GameEvents"]], ["EventoTesteSA"])
         self.assertEqual(len(BASE["GameEvents"][0]["EventRounds"]), 1)
 
+    def test_both_configs_use_android_046_photon_app_id(self):
+        expected = "38243ef8-cd92-46b6-b3d1-e27a6a34959b"
+        for config in (BASE, LOGIN):
+            self.assertEqual(config["PhotonSettings"]["PhotonAppIdMappers"][0]["AppId"], expected)
+
     def test_login_overlay_has_500_gem_pass(self):
         self.assertEqual(LOGIN["BattlePass"]["PremiumCost"], 500)
         self.assertTrue(all(row.get("PremiumCost") == 500 for row in LOGIN["BattlePasses"]))
