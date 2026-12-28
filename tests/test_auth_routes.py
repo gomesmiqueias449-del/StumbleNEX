@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import tempfile
@@ -69,6 +70,8 @@ class AuthRouteTests(unittest.TestCase):
         response = self.client.get("/photon/auth", query_string={"token": foreign})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["ResultCode"], 1)
+        self.assertEqual(response.get_json()["UserId"],
+                         "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")
 
     def test_photon_auth_accepts_raw_token_body(self):
         # Regressao: o Photon manda o AuthGetParameters do cliente como corpo
@@ -82,6 +85,9 @@ class AuthRouteTests(unittest.TestCase):
             "/photon/auth", data="token=" + jwt, content_type="text/plain")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["ResultCode"], 1)
+        # O UserId devolvido ao Photon e o stumbleId, nao o JWT completo.
+        payload = json.loads(base64.urlsafe_b64decode(jwt.split(".")[1] + "=="))
+        self.assertEqual(response.get_json()["UserId"], payload["stumbleId"])
 
     def test_user_get_remaps_access_token_from_other_service(self):
         # Regressao: o accessToken do login carrega sub = id no banco do

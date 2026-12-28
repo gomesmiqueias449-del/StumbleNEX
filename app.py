@@ -638,6 +638,26 @@ def legacy_user_update():
         return jsonify({"success": True, "User": user, "user": user})
     return jsonify({"success": True})
 
+_PHOTON_AUTH_ATTEMPTS = []
+
+def _photon_auth_log(result_code, token):
+    # Diagnostico: guarda as ultimas chamadas que o servidor do Photon faz
+    # ao /photon/auth (metodo, content-type, chaves, tamanho do token e
+    # resultado). Consultado em GET /debug/photon-auth (so na Backbone).
+    # Nao guarda o JWT completo, so o comeco e o tamanho.
+    try:
+        _PHOTON_AUTH_ATTEMPTS.append({
+            "ts": now_iso(), "method": request.method,
+            "contentType": request.content_type or "",
+            "queryKeys": sorted(request.args.keys()),
+            "bodyLen": request.content_length or 0,
+            "tokenLen": len(token or ""), "tokenHead": (token or "")[:10],
+            "resultCode": result_code,
+        })
+        del _PHOTON_AUTH_ATTEMPTS[:-50]
+    except Exception:
+        pass
+
 def _verify_photon_common():
     """Validação customizada do Photon (igual à VerifyPhoton das backends públicas).
     O Photon chama a URL configurada no dashboard via GET com parâmetros na query
@@ -678,9 +698,11 @@ def _verify_photon_common():
         except Exception:
             token = ""
     if not token:
+        _photon_auth_log(3, token)
         return jsonify({"ResultCode": 3, "Message": "Invalid parameters."})
     decoded = verify_photon_jwt(token)
     if not decoded:
+        _photon_auth_log(2, token)
         return jsonify({"ResultCode": 2, "Message": "Authentication failed. Wrong credentials."})
     # Assinatura (HS256) + validade ja foram conferidas em verify_photon_jwt.
     # NAO comparar stumbleId/username com o usuario local: login e Backbone
@@ -688,7 +710,13 @@ def _verify_photon_common():
     # user_id/stumbleId diferentes em cada um. Comparar aqui rejeitava o
     # PhotonJwt emitido pelo servico de login (ResultCode 2) e a partida
     # nunca iniciava. JWT assinado e nao expirado = autenticado.
-    return jsonify({"ResultCode": 1, "UserId": token})
+    # UserId retornado ao Photon = stumbleId (identidade curta e estavel),
+    # nao o JWT completo (291 chars): o Photon usa esse valor como
+    # identidade do jogador na sala e o devolve ao cliente, sobrescrevendo
+    # o UserId que o cliente mandou. Devolver o token inteiro como UserId
+    # e o formato errado para esse campo.
+    _photon_auth_log(1, token)
+    return jsonify({"ResultCode": 1, "UserId": decoded.get("stumbleId") or token})
 
 @app.route("/photon/auth", methods=["GET", "POST"])
 def photon_auth():
@@ -706,6 +734,15 @@ def login_alias():
         return jsonify({"errorCode": 404, "errorMessage": "Photon fica no APK; este servico e so login.",
                         "errorReference": "login_only"}), 404
     return _verify_photon_common()
+
+@app.route("/debug/photon-auth", methods=["GET"])
+def debug_photon_auth():
+    # Diagnostico da conexao Photon: ultimas chamadas do servidor do Photon
+    # ao /photon/auth. So faz sentido na Backbone (login-only nem expoe auth).
+    if LOGIN_ONLY:
+        return jsonify({"errorCode": 404, "errorMessage": "login-only nao valida Photon.",
+                        "errorReference": "login_only"}), 404
+    return jsonify({"attempts": list(reversed(_PHOTON_AUTH_ATTEMPTS))})
 
 @app.route("/api/v1/userConnect", methods=["POST"])
 def user_connect():
