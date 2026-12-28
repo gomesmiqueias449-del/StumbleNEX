@@ -31,6 +31,10 @@ class SharedConfigSplitTests(unittest.TestCase):
         self.assertEqual(tiers[0]["PremiumReward"][0]["TypeInfo"], "SKIN494")
         self.assertEqual(tiers[27]["PremiumReward"][0]["TypeInfo"], "emote_punch")
         self.assertEqual(tiers[28]["PremiumReward"][0]["TypeInfo"], "emote_kick")
+        active = next(row for row in LOGIN["BattlePassRotation"] if row.get("DateID") == 41)
+        self.assertEqual(active["PassID"], 14)
+        self.assertIn("android", active["Platforms"])
+        self.assertEqual(active["StartDate"], "2026-12-28T00:00:00Z")
 
     def test_login_overlay_has_current_ranked_season(self):
         seasons = LOGIN["RankedPlaySettings"]["Seasons"]
