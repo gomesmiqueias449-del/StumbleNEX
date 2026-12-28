@@ -21,6 +21,15 @@ class AuthRouteTests(unittest.TestCase):
         backend.app.config.update(TESTING=True)
         cls.client = backend.app.test_client()
 
+    def setUp(self):
+        self._role = (backend.LOGIN_ONLY, backend.BACKBONE_ONLY)
+        if self._testMethodName.startswith("test_photon_auth") or self._testMethodName.startswith("test_legacy_photon"):
+            backend.LOGIN_ONLY = True
+            backend.BACKBONE_ONLY = False
+
+    def tearDown(self):
+        backend.LOGIN_ONLY, backend.BACKBONE_ONLY = self._role
+
     def test_external_login_accepts_same_device_contract_as_user_login(self):
         response = self.client.post(
             "/api/v1/userLoginExternal",
@@ -350,6 +359,20 @@ class AuthRouteTests(unittest.TestCase):
             self.assertIn("attempts", debug.get_json())
         finally:
             backend.LOGIN_ONLY = original
+
+    def test_backbone_does_not_expose_photon_auth(self):
+        original_login = backend.LOGIN_ONLY
+        original_backbone = backend.BACKBONE_ONLY
+        backend.LOGIN_ONLY = False
+        backend.BACKBONE_ONLY = True
+        try:
+            self.assertEqual(self.client.get("/photon/auth").status_code, 404)
+            self.assertEqual(self.client.post("/photon/auth").status_code, 404)
+            self.assertEqual(self.client.get("/login").status_code, 404)
+            self.assertEqual(self.client.get("/debug/photon-auth").status_code, 404)
+        finally:
+            backend.LOGIN_ONLY = original_login
+            backend.BACKBONE_ONLY = original_backbone
 
 
 if __name__ == "__main__":

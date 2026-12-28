@@ -19,6 +19,8 @@ class RevsLoginTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         backend.app.config.update(TESTING=True)
+        backend.LOGIN_ONLY = True
+        backend.BACKBONE_ONLY = False
         cls.app = create_revs_app(backend.app)
         cls.client = cls.app.test_client()
 

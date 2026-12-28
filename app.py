@@ -32,11 +32,10 @@ from urllib.request import Request as UrlRequest, urlopen
 from urllib.error import HTTPError, URLError
 
 # SERVICE_ROLE separa os dois servicos Render que rodam este mesmo codigo:
-#   SERVICE_ROLE=login     -> so login (sem torneio, sem painel, sem /photon/auth)
-#   SERVICE_ROLE=backbone  -> torneio/painel (comportamento completo, padrao)
-# O Photon fica no APK (libgztxx7): ela le o PhotonJwt da resposta de login e
-# configura o Custom Auth na conexao. Este backend so emite o JWT no login;
-# a validacao do Photon acontece no servico Photon (dashboard), nao aqui.
+#   SERVICE_ROLE=login     -> login + Custom Auth do Photon
+#   SERVICE_ROLE=backbone  -> somente torneio/painel, sem dependência de Photon Auth
+# O Photon fica no APK (libgztxx7): ele lê o PhotonJwt da resposta de login e
+# configura o Custom Auth na conexão. Somente o serviço Login valida esse JWT.
 SERVICE_ROLE = (os.environ.get("SERVICE_ROLE") or "backbone").strip().lower()
 LOGIN_ONLY = SERVICE_ROLE in ("login", "login-only", "auth") or \
     os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1", "true", "yes"}
@@ -864,24 +863,24 @@ def _verify_photon_common():
 
 @app.route("/photon/auth", methods=["GET", "POST"])
 def photon_auth():
-    # Liberado nos DOIS servicos de proposito: a Custom Authentication URL
-    # do painel Photon e um unico endereco. Se ela apontar para o servico
-    # de login e o endpoint responder 404, o Photon nao autentica ninguem
-    # e o jogo cai na tela de erro/desconectado ao criar sala ou partida.
-    # A validacao e stateless (so assinatura HS256 + expiracao), entao o
-    # login pode validar o PhotonJwt que ele mesmo emitiu sem banco.
+    # Custom Auth pertence somente ao serviço Login. A Backbone não deve
+    # validar nem depender do Photon; o cliente chama a URL do Login.
+    if BACKBONE_ONLY and not LOGIN_ONLY:
+        return jsonify({"error": "photon_auth_login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/login", methods=["GET", "POST"])
 def login_alias():
     # alias usado por algumas builds (LOGIN FIX das backends públicas)
+    if BACKBONE_ONLY and not LOGIN_ONLY:
+        return jsonify({"error": "photon_auth_login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/debug/photon-auth", methods=["GET"])
 def debug_photon_auth():
-    # Diagnostico da conexao Photon: ultimas chamadas do servidor do Photon
-    # ao /photon/auth DESTA instancia. Liberado nos dois servicos para
-    # descobrir para qual URL o painel esta apontando.
+    # Diagnóstico disponível somente no serviço Login, que hospeda o Custom Auth.
+    if BACKBONE_ONLY and not LOGIN_ONLY:
+        return jsonify({"error": "photon_auth_login_only"}), 404
     return jsonify({"attempts": list(reversed(_PHOTON_AUTH_ATTEMPTS))})
 
 @app.route("/api/v1/userConnect", methods=["POST"])
