@@ -1384,9 +1384,9 @@ def admin_create():
         if requested_start:
             start_dt = parse_panel_datetime(requested_start)
         else:
-            start_dt = datetime.now(timezone.utc) + timedelta(hours=int(d.get("startInHours") or 1))
+            start_dt = datetime.now(timezone.utc)
         if not start_dt:
-            start_dt = datetime.now(timezone.utc) + timedelta(hours=1)
+            start_dt = datetime.now(timezone.utc)
         start = now_iso(start_dt)
         registration = d.get("registrationOpens") or start
         registration_dt = parse_panel_datetime(registration)
@@ -1501,14 +1501,14 @@ table{width:100%;border-collapse:collapse;overflow:auto}td,th{padding:9px;border
   <label class="field">Imagem/banner — URL pública <input id="imageUrl" type="url" placeholder="https://.../torneio.png"></label>
 </div>
 <img id="preview" alt="Prévia da imagem do torneio">
-<p class="note">Use um link público HTTP/HTTPS para a imagem. Torneios com horário futuro ficam agendados e passam a Running (5) na primeira consulta após o horário. Selecione um horário atual/passado para iniciar imediatamente. O valor de gemas é publicado como prêmio no payload do torneio; este backend não credita gemas automaticamente ao vencedor.</p>
+<p class="note">Por padrão, o torneio inicia imediatamente na região SA. Para agendar, escolha um horário futuro; o jogo mostra o torneio apenas para jogadores na região selecionada. Use um link público HTTP/HTTPS para a imagem. O valor de gemas é publicado como prêmio no payload; este backend não credita gemas automaticamente ao vencedor.</p>
 <button id="publish" onclick="createT()">Publicar torneio clássico na Backbone</button>
 <p class="note">Preset clássico: todos os <span id="nmaps"></span> mapas, <code>excludeLevelIds</code> vazio.</p><div id="maps"></div></div>
 <div class="card"><h2>Torneios publicados</h2><div class="table-wrap"><table><thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Região</th><th>Início</th><th>Prêmio</th><th>Inscritos</th><th>Ações</th></tr></thead><tbody id="list"></tbody></table></div></div>
 <script>
 const H=()=>({'Content-Type':'application/json'});
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function localAfterOneHour(){const d=new Date(Date.now()+3600000);d.setMinutes(d.getMinutes()-d.getTimezoneOffset());document.getElementById('startAt').value=d.toISOString().slice(0,16);}
+function localNow(){const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());document.getElementById('startAt').value=d.toISOString().slice(0,16);}
 function regionOf(t){const d=t.data||t.tournamentData||{};const s=d.setting||{};return s.RegionServer||s.regionServer||'—';}
 function gemOf(t){const d=t.data||t.tournamentData||{};const r=((((d.prizeSetting||{}).reward)||[])[0]||{}).items||[];const g=r.find(x=>String(x.typeInfo||'').toLowerCase()==='gems');return g?g.max:0;}
 function statusOf(t){return ({0:'Agendado',1:'Convite aberto',2:'Inscrição fechada',3:'Finalizado',4:'Cancelado',5:'Running'})[t.status]||String(t.status);}
@@ -1536,7 +1536,7 @@ async function createT(){
 }
 async function setStatus(id,st){await fetch(`/admin/api/tournaments/${id}/status`,{method:'POST',headers:H(),body:JSON.stringify({status:st})});load();}
 async function del(id){if(confirm('Excluir torneio '+id+'?')){await fetch(`/admin/api/tournaments/${id}`,{method:'DELETE',headers:H()});load();}}
-document.getElementById('imageUrl').addEventListener('input',previewImage);localAfterOneHour();loadRegions();load();
+document.getElementById('imageUrl').addEventListener('input',previewImage);localNow();loadRegions();load();
 </script></body></html>"""
 
 @app.route("/painel/", methods=["GET"])

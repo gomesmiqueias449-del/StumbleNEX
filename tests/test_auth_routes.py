@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 
 _TEST_DB = tempfile.NamedTemporaryFile(prefix="backbone-tests-", suffix=".db", delete=False)
@@ -147,6 +148,30 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(listing.status_code, 200)
         scheduled = next(t for t in listing.get_json()["tournaments"] if t["id"] == tournament["id"])
         self.assertEqual(scheduled["status"], 5)
+
+    def test_new_tournament_defaults_to_immediate_sa_and_appears_in_game_list(self):
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"preset": "classico", "name": "Immediate Panel Test", "rounds": 3},
+        )
+        self.assertEqual(response.status_code, 201)
+        tournament = response.get_json()["tournament"]
+        self.assertEqual(tournament["status"], 5)
+        self.assertEqual(tournament["RegionServer"], "SA")
+        self.assertLessEqual(
+            backend.parse_panel_datetime(tournament["time"]),
+            datetime.now(timezone.utc),
+        )
+
+        login = self.client.post(
+            "/api/v1/userLogin", json={"provider": "device", "deviceId": "immediate-panel-test-001"})
+        headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
+        listing = self.client.post("/api/v2/tournamentGetList", json={}, headers=headers)
+        self.assertEqual(listing.status_code, 200)
+        game_tournaments = listing.get_json()["tournaments"]
+        published = next(t for t in game_tournaments if t["id"] == tournament["id"])
+        self.assertEqual(published["status"], 5)
+        self.assertEqual(published["setting"]["RegionServer"], "SA")
 
     def test_classic_panel_publish_updates_existing_seed_without_duplicate(self):
         before = self.client.get("/admin/api/tournaments").get_json()["tournaments"]
