@@ -46,6 +46,31 @@ class MatchRouteTests(unittest.TestCase):
                              "Token": user["Token"], "Username": user["Username"], "Id": user["Id"]})
         return user, {"Authorization": header}
 
+    def test_login_unlocks_all_catalog_cosmetics_and_persists_them(self):
+        user, _headers = self._login()
+        catalog = {
+            "Skins": {row["SkinID"] for row in SHARED["Skins_v4"]},
+            "Emotes": {row["ID"] for row in SHARED["Emotes_v2"]},
+            "Animations": {row["ID"] for row in SHARED["Animations_v2"]},
+            "Footsteps": {row["ID"] for row in SHARED["Footsteps_v2"]},
+        }
+        with backend.app.app_context():
+            persisted = backend.wheel.inventory(backend.db(), user["Id"])
+            for field, expected in catalog.items():
+                item_type = {"Skins": "SKIN", "Emotes": "EMOTE",
+                             "Animations": "ANIMATION", "Footsteps": "FOOTSTEPS"}[field]
+                self.assertTrue(expected.issubset(set(user[field])), field)
+                self.assertTrue(expected.issubset(set(persisted[item_type])), item_type)
+            count_before = backend.db().execute(
+                "SELECT COUNT(*) FROM user_items WHERE user_id=?", (user["Id"],)).fetchone()[0]
+        with patch.object(backend, "REVS_LOGIN_ONLY", True):
+            relogin = self.client.post("/user/login", json={"DeviceId": user["DeviceId"]})
+        self.assertEqual(relogin.status_code, 200)
+        with backend.app.app_context():
+            count_after = backend.db().execute(
+                "SELECT COUNT(*) FROM user_items WHERE user_id=?", (user["Id"],)).fetchone()[0]
+        self.assertEqual(count_after, count_before)
+
     def test_login_exposes_all_lobby_and_round_rules(self):
         rules = {rule.rule for rule in self.app.url_map.iter_rules()}
         for rule in ("/onlinecheck", "/matchmaking/filter", "/discoverability/interactions",
@@ -148,7 +173,7 @@ class MatchRouteTests(unittest.TestCase):
         after = {b["Name"]: b["Amount"] for b in relogin.get_json()["User"]["Balances"]}["gems"]
         self.assertEqual(after, before)
 
-    def test_new_block_dash_duel_event_has_no_unrequested_rewards(self):
+    def test_removed_new_block_dash_event_cannot_grant_gems(self):
         user, headers = self._login()
         before = {b["Name"]: b["Amount"] for b in user["Balances"]}["gems"]
         response = self.client.post("/round/eventfinish/v3/SA/73ce7592-a817-42ff-8e4a-660418a96536/t/"

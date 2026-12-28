@@ -56,6 +56,8 @@ def create_tables(conn):
     CREATE TABLE IF NOT EXISTS user_items(user_id INTEGER NOT NULL, item_type TEXT NOT NULL,
       item_id TEXT NOT NULL, source TEXT, acquired_at TEXT NOT NULL,
       PRIMARY KEY(user_id, item_type, item_id));
+    CREATE TABLE IF NOT EXISTS user_catalog_unlocks(user_id INTEGER PRIMARY KEY,
+      catalog_hash TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS wheel_state(user_id INTEGER PRIMARY KEY, wheel_id TEXT NOT NULL,
       cycle INTEGER NOT NULL DEFAULT 0, free_used INTEGER NOT NULL DEFAULT 0,
       ad_tokens REAL NOT NULL DEFAULT 0, ad_updated INTEGER NOT NULL DEFAULT 0,
@@ -225,6 +227,30 @@ def ensure_inventory(conn, user_id):
         for item_id in items:
             conn.execute("INSERT OR IGNORE INTO user_items(user_id,item_type,item_id,source,acquired_at) "
                          "VALUES (?,?,?,?,?)", (user_id, item_type, item_id, "default", now_iso()))
+
+
+def unlock_catalog_inventory(conn, user_id, catalog):
+    """Grant catalog cosmetics once per catalog revision, without touching currency."""
+    normalized = {
+        item_type: sorted({item for item in (catalog.get(item_type) or [])
+                           if isinstance(item, str) and item})
+        for item_type in SUPPORTED_COSMETIC_TYPES
+    }
+    fingerprint = hashlib.sha256(json.dumps(normalized, sort_keys=True,
+                                             separators=(",", ":")).encode()).hexdigest()
+    existing = conn.execute("SELECT catalog_hash FROM user_catalog_unlocks WHERE user_id=?",
+                            (user_id,)).fetchone()
+    if existing and existing["catalog_hash"] == fingerprint:
+        return False
+    acquired_at = now_iso()
+    rows = [(user_id, item_type, item_id, "catalog_unlock", acquired_at)
+            for item_type, items in normalized.items() for item_id in items]
+    conn.executemany("INSERT OR IGNORE INTO user_items(user_id,item_type,item_id,source,acquired_at) "
+                     "VALUES (?,?,?,?,?)", rows)
+    conn.execute("INSERT INTO user_catalog_unlocks(user_id,catalog_hash,updated_at) VALUES (?,?,?) "
+                 "ON CONFLICT(user_id) DO UPDATE SET catalog_hash=excluded.catalog_hash, "
+                 "updated_at=excluded.updated_at", (user_id, fingerprint, acquired_at))
+    return True
 
 
 def inventory(conn, user_id):

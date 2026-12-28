@@ -570,6 +570,32 @@ def verify_photon_jwt(token):
 def _shared_path():
     return _SHARED_LOGIN_PATH if os.path.exists(_SHARED_LOGIN_PATH) else _SHARED_PATH
 
+_COSMETIC_CATALOG_CACHE_KEY = None
+_COSMETIC_CATALOG_CACHE = None
+
+def _cosmetic_catalog():
+    """IDs publicados no Shared do Login, cacheados por versão do arquivo."""
+    global _COSMETIC_CATALOG_CACHE_KEY, _COSMETIC_CATALOG_CACHE
+    path = _shared_path()
+    stat = os.stat(path)
+    key = (path, stat.st_mtime_ns, stat.st_size)
+    if key != _COSMETIC_CATALOG_CACHE_KEY:
+        with open(path, "r", encoding="utf-8") as handle:
+            shared = json.load(handle)
+        sources = {
+            "SKIN": ("Skins_v4", "SkinID"),
+            "EMOTE": ("Emotes_v2", "ID"),
+            "ANIMATION": ("Animations_v2", "ID"),
+            "FOOTSTEPS": ("Footsteps_v2", "ID"),
+        }
+        _COSMETIC_CATALOG_CACHE = {
+            item_type: sorted({row.get(field) for row in shared.get(section, [])
+                               if isinstance(row.get(field), str) and row.get(field)})
+            for item_type, (section, field) in sources.items()
+        }
+        _COSMETIC_CATALOG_CACHE_KEY = key
+    return _COSMETIC_CATALOG_CACHE
+
 def default_balances():
     if REVS_LOGIN_ONLY:
         return {"coins": 500, "gems": 500, "remove_ads": 0, "dust": 0, "aec": 0}
@@ -611,7 +637,11 @@ def legacy_user(row, device_id, rewards=None):
     # extras no cliente Unity).
     _photon_jwt = make_photon_jwt(_stumble_id(row["id"], device_id), device_id, nick)
     _balances = user_balances(row)
-    _inventory = wheel.inventory(db(), row["id"]); db().commit()
+    conn = db()
+    if LOGIN_ONLY or REVS_LOGIN_ONLY:
+        wheel.unlock_catalog_inventory(conn, row["id"], _cosmetic_catalog())
+        conn.commit()
+    _inventory = wheel.inventory(conn, row["id"]); conn.commit()
     _skins = _inventory.get("SKIN") or ["SKIN1", "SKIN2"]
     _rewards = list(rewards or [])
     _settings = {"FriendIsOnlinePush": True, "InvitedToPartyPush": True,

@@ -64,25 +64,9 @@ class SharedConfigSplitTests(unittest.TestCase):
         allowed = {row["LevelID"] for row in LOGIN["RoundLevels_v2"] if "android" in row["Platforms"]}
         self.assertTrue(set(event["EventRounds"][0]["RandomLevels"]).issubset(allowed))
 
-    def test_login_adds_new_block_dash_duel_without_restoring_old_event(self):
-        events = [e for e in LOGIN["GameEvents"] if e["Id"] == "EventoBlockDashDueloSA"]
-        self.assertEqual(len(events), 1)
-        event = events[0]
-        self.assertTrue(event["Visible"])
-        self.assertTrue(event["ActiveOnRuntime"])
-        self.assertEqual(event["Players"], 2)
-        self.assertEqual(event["RealPlayersTargetAmount"], 2)
-        self.assertEqual(len(event["EventRounds"]), 1)
-        round_data = event["EventRounds"][0]
-        self.assertEqual(round_data["Players"], 2)
-        self.assertEqual(round_data["Winners"], 1)
-        self.assertEqual(round_data["LevelID"], "level19_block")
-        self.assertEqual(round_data["RandomLevels"], ["level19_block"])
-        self.assertEqual(round_data["RoundRewards"], [])
-        self.assertEqual(event["WinnerRewards"]["Rewards"], [])
-        allowed = {row["LevelID"] for row in LOGIN["RoundLevels_v2"] if "android" in row["Platforms"]}
-        self.assertIn("level19_block", allowed)
+    def test_login_does_not_advertise_removed_block_dash_events(self):
         event_ids = {e["Id"] for e in LOGIN["GameEvents"]}
+        self.assertNotIn("EventoBlockDashDueloSA", event_ids)
         self.assertNotIn("EventoBlockDash1v1SA", event_ids)
         self.assertIn("EventoLancamentoSA", event_ids)
         self.assertIn("EventoPartidaRapidaSA", event_ids)
