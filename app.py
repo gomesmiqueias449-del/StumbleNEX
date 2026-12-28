@@ -991,6 +991,7 @@ def tournament_json(row, user_id=None, full=True):
         "prizeSetting": prize_setting, "PrizeSetting": prize_setting,
         "streamUrl": data.get("streamUrl",""), "highlightsUrl": data.get("highlightsUrl",""),
         "cashTournament": data.get("cashTournament", False), "cashStatus": data.get("cashStatus", 0),
+        "endAt": data.get("endAt", ""), "EndAt": data.get("EndAt", data.get("endAt", "")),
         "signedUp": signed, "isSignedUp": signed,
         "userPosition": None, "userParty": None, "userMatches": [], "bracketMatches": [],
         "data": data,
@@ -1394,8 +1395,8 @@ def admin_create():
         name = str(d.get("name") or "Torneio Clássico").strip() or "Torneio Clássico"
         rounds = int(d.get("rounds") or 5)
         gems = int(d.get("gems", d.get("gemPrize", 0)) or 0)
-        if rounds < 1 or rounds > 10:
-            raise ValueError("A quantidade de rounds deve ficar entre 1 e 10.")
+        if rounds < 1 or rounds > 14:
+            raise ValueError("A quantidade de rounds deve ficar entre 1 e 14.")
         if gems < 0 or gems > 2_000_000_000:
             raise ValueError("A quantidade de gemas deve ficar entre 0 e 2.000.000.000.")
         region = str(d.get("region") or d.get("RegionServer") or "SA").upper()
@@ -1414,6 +1415,10 @@ def admin_create():
         if not start_dt:
             start_dt = datetime.now(timezone.utc)
         start = now_iso(start_dt)
+        end_requested = d.get("endAt") or d.get("endTime") or d.get("finishAt")
+        end_dt = parse_panel_datetime(end_requested) if end_requested else None
+        if end_dt and end_dt <= start_dt:
+            raise ValueError("O horário de encerramento deve ser posterior ao início.")
         registration = d.get("registrationOpens") or start
         registration_dt = parse_panel_datetime(registration)
         if registration_dt:
@@ -1425,6 +1430,8 @@ def admin_create():
         data = classic_data(name, d.get("maps") or list(ALL_MAPS),
                             int(d.get("startInHours") or 1), rounds, region=region,
                             image_url=image_url, gems=gems, start_at=start_dt)
+        if end_dt:
+            data["endAt"] = now_iso(end_dt)
     except (TypeError, ValueError) as exc:
         return err(400, str(exc), "invalid_tournament", 400)
     if d.get("preset", "classico") == "classico" and name == "Torneio Clássico":
@@ -1440,7 +1447,8 @@ def admin_create():
             db().execute(
                 "UPDATE tournaments SET type=?,status=?,data=?,time=?,invitation_opens=?,invitation_closes=?,registration_opens=?,round_count=? WHERE id=?",
                 (int(d.get("type") or 0), status, json.dumps(data), start,
-                 d.get("invitationOpens") or registration, d.get("invitationCloses") or start,
+                 d.get("invitationOpens") or registration,
+                 d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start),
                  registration, rounds, existing["id"]))
             db().commit()
             row = get_tournament(existing["id"])
@@ -1449,7 +1457,8 @@ def admin_create():
     cur = db().execute(
         "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (name, int(d.get("type") or 0), status, json.dumps(data), start,
-         d.get("invitationOpens") or registration, d.get("invitationCloses") or start, registration,
+         d.get("invitationOpens") or registration,
+         d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start), registration,
          int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, rounds, 1,
          1 if d.get("isAdmin", True) else 0, now_iso()))
     db().commit()

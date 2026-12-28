@@ -205,6 +205,18 @@ class AuthRouteTests(unittest.TestCase):
                         "id=\"gems\"", "id=\"startAt\"", "Publicar torneio clássico na Backbone"):
             self.assertIn(control, html)
 
+    def test_admin_create_accepts_fourteen_rounds_and_end_time(self):
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"name": "Teste 14 Rodadas", "rounds": 14,
+                  "region": "SA", "startAt": "2099-12-29T12:43:00Z",
+                  "endAt": "2099-12-29T13:10:00Z"},
+        )
+        self.assertEqual(response.status_code, 201)
+        tournament = response.get_json()["tournament"]
+        self.assertEqual(tournament["roundCount"], 14)
+        self.assertEqual(tournament["endAt"], "2099-12-29T13:10:00Z")
+
     def test_tournament_get_data_pascal_case_and_seeded_match(self):
         # Regressao do carregando infinito na escolha de mapa: o cliente le
         # Tournament em PascalCase (Phases/Rounds/HasAllDataLoaded/
