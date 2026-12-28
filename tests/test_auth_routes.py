@@ -69,6 +69,33 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["accessToken"])
 
+    def test_external_login_accepts_pascal_case_device_identity(self):
+        response = self.client.post(
+            "/api/v1/userLoginExternal",
+            json={"Provider": "Device", "DeviceID": "test-device-pascal-001",
+                  "NickName": "Pascal Player"},
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["deviceId"], "test-device-pascal-001")
+        self.assertEqual(payload["user"]["nick"], "Pascal Player")
+
+    def test_external_login_accepts_nested_pascal_case_identity(self):
+        response = self.client.post(
+            "/api/v1/userLoginExternal",
+            json={"Data": {"Provider": "Device", "Parameters": {"UniqueID": "test-device-nested-001"}}},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["accessToken"])
+
+    def test_external_login_accepts_form_encoded_pascal_case_identity(self):
+        response = self.client.post(
+            "/api/v1/userLoginExternal",
+            data={"Provider": "Device", "DeviceID": "test-device-form-001"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["deviceId"], "test-device-form-001")
+
     def test_tournament_get_data_pascal_case_and_seeded_match(self):
         # Regressao do carregando infinito na escolha de mapa: o cliente le
         # Tournament em PascalCase (Phases/Rounds/HasAllDataLoaded/

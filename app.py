@@ -300,32 +300,73 @@ def require_admin():
 # ---------------------------------------------------------------- login (mesmas rotas)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+def _login_sources(data):
+    """Retorna o payload e wrappers de credenciais conhecidos, sem registrar valores."""
+    if not isinstance(data, dict):
+        return []
+    sources = [data]
+    wrappers = {"parameters", "credentials", "authdata", "userdata", "user", "payload", "data"}
+    index = 0
+    while index < len(sources) and index < 12:
+        source = sources[index]
+        index += 1
+        for key, value in source.items():
+            normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
+            if normalized in wrappers and isinstance(value, dict) and value not in sources:
+                sources.append(value)
+    return sources
+
+def _login_value(data, *names):
+    wanted = {re.sub(r"[^a-z0-9]", "", name.casefold()) for name in names}
+    for source in _login_sources(data):
+        for key, value in source.items():
+            if re.sub(r"[^a-z0-9]", "", str(key).casefold()) in wanted and value not in (None, ""):
+                return value
+    return None
+
+def _login_request_body():
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict):
+        return payload
+    if request.form:
+        return request.form.to_dict()
+    raw = request.get_data(cache=True, as_text=True)
+    if raw:
+        try:
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                return payload
+        except (TypeError, ValueError):
+            pass
+        from urllib.parse import parse_qs
+        parsed = parse_qs(raw, keep_blank_values=False)
+        if parsed:
+            return {key: values[-1] for key, values in parsed.items() if values}
+    return {}
+
 def validate_provider(data):
-    provider = (data.get("provider") or data.get("providerName") or "").strip()
-    params = data.get("parameters") or data
+    provider = str(_login_value(data, "provider", "providerName", "authenticationProvider", "authProvider") or "").strip()
     # Cliente 0.46 pode chamar userLoginExternal so com o token/identidade
     # que ja tem (sem provider/uniqueId): os logs da Backbone mostravam 400
     # repetido a cada poucos segundos e o jogo nunca saia do retry, nao
     # chegando nem no torneio. Aceita token, deviceId ou uniqueId curto como
     # credencial de dispositivo (mesmo contrato do userLogin), em vez de 400.
     if not provider:
-        _tok = str(params.get("accessToken") or params.get("token") or data.get("accessToken") or data.get("token") or "")
+        _tok = str(_login_value(data, "accessToken", "token") or "")
         _p = verify_access(_tok) if _tok else None
         if _p and _p.get("deviceId"):
             return "device", hashlib.sha256(str(_p["deviceId"]).encode()).hexdigest(), None, None
-        _any = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
-                   or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+        _any = str(_login_value(data, "uniqueId", "deviceId") or "")
         if _any:
             return "device", hashlib.sha256(_any.encode()).hexdigest(), None, None
     if not provider:
-        provider = "email" if params.get("email") else "anonym"
+        provider = "email" if _login_value(data, "email") else "anonym"
     p = provider.lower()
     if p in ("anonym", "anonymous"):
-        uid = str(params.get("uniqueId") or data.get("uniqueId") or "")
+        uid = str(_login_value(data, "uniqueId") or "")
         if not (64 <= len(uid) <= 450):
             # Sem uniqueId longo, mas com deviceId: login de dispositivo do jogo.
-            _dev = str(params.get("deviceId") or params.get("DeviceId")
-                       or data.get("deviceId") or data.get("DeviceId") or uid or "")
+            _dev = str(_login_value(data, "deviceId") or uid or "")
             if _dev:
                 return "device", hashlib.sha256(_dev.encode()).hexdigest(), None, None
             raise ValueError("For anonym login 'uniqueId' must be between 64 and 450 characters.")
@@ -334,35 +375,36 @@ def validate_provider(data):
     # "device"/"Device"/"deviceId" etc. e a credencial em uniqueId/deviceId.
     # Sem aceitar isso, o jogo fica preso esperando na tela de login.
     if p in ("device", "deviceid", "android", "guest"):
-        uid = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
-                  or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+        uid = str(_login_value(data, "uniqueId", "deviceId") or "")
         if uid:
             return "device", hashlib.sha256(uid.encode()).hexdigest(), None, None
     # Fallback: qualquer provider desconhecido com uniqueId/deviceId presente
     # (o jogo oficial manda o id do aparelho nesses campos).
-    _uid = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
-               or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+    _uid = str(_login_value(data, "uniqueId", "deviceId") or "")
     if _uid and p not in ("email",):
         return "device", hashlib.sha256(_uid.encode()).hexdigest(), None, None
     if p == "email":
-        email = str(params.get("email") or data.get("email") or "").strip().lower()
-        password = str(params.get("password") or data.get("password") or "")
+        email = str(_login_value(data, "email") or "").strip().lower()
+        password = str(_login_value(data, "password") or "")
         if not email: raise ValueError("Email cannot be null or empty.")
         if not EMAIL_RE.match(email): raise ValueError("Provided email is not in valid format.")
         if not password: raise ValueError("Password cannot be null or empty.")
         if len(password) < 6: raise ValueError("Password must be at least 6 character long.")
         return "email", hashlib.sha256(email.encode()).hexdigest(), email, password
-    for k in ("externalId","userId","id","idToken","authCode","userGPGSId","userGPGSIdToken",
-              "userSteamId","userSteamAuthCode","userGCId","userSessionTicket","userPlayfabId","uniqueId"):
-        if params.get(k): return p, str(params[k]), None, None
+    for k in ("externalId", "userId", "id", "idToken", "authCode", "userGPGSId", "userGPGSIdToken",
+              "userSteamId", "userSteamAuthCode", "userGCId", "userSessionTicket", "userPlayfabId", "uniqueId"):
+        value = _login_value(data, k)
+        if value: return p, str(value), None, None
     raise ValueError(f"Unsupported or missing credentials for provider '{provider}'.")
 
 def login_core(data, require_existing):
     try: provider, key, email, password = validate_provider(data)
     except ValueError as e: return err(400, str(e), "invalid_login_params", 400)
-    create_new = data.get("createNewUser", True)
-    nick = (data.get("nickName") or data.get("nick") or "Player").strip() or "Player"
-    device_id = str(data.get("deviceId") or request.headers.get("X-Device-Id") or uuid.uuid4().hex)
+    create_new = _login_value(data, "createNewUser")
+    if create_new is None:
+        create_new = True
+    nick = str(_login_value(data, "nickName", "nick") or "Player").strip() or "Player"
+    device_id = str(_login_value(data, "deviceId") or request.headers.get("X-Device-Id") or uuid.uuid4().hex)
     row = db().execute("SELECT * FROM users WHERE provider=? AND provider_key=?", (provider, key)).fetchone()
     is_new = False
     if row is None:
@@ -394,7 +436,7 @@ def user_login_external():
     # Compatibilidade com o cliente 0.46: o backbone solicita esta rota antes
     # das operações de torneio. Reutiliza exatamente o mesmo contrato e
     # validação de credenciais do userLogin; não cria um caminho de bypass.
-    return login_core(request.get_json(silent=True) or {}, False)
+    return login_core(_login_request_body(), False)
 
 # ---------------------------------------------------------------- login da lib (libgztxx7.so)
 # A lib nativa do mod chama POST /user/login {"DeviceId": "..."} e espera
