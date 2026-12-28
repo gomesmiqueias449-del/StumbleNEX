@@ -317,6 +317,11 @@ def auth_response(row, device_id, is_new=False):
     acc = make_access(row["id"], device_id); ref = make_refresh(row["id"], device_id)
     exp = datetime.fromtimestamp(acc["exp"], timezone.utc).isoformat().replace("+00:00","Z")
     tok = json.dumps(acc)
+    _battle_pass = battle_pass_for_user(row["id"])
+    _user = public_user(row)
+    _user.update({"BattlePass": _battle_pass, "battlePass": _battle_pass,
+                  "HasBattlePass": bool(_battle_pass.get("HasPurchased")),
+                  "hasBattlePass": bool(_battle_pass.get("hasPurchased"))})
     # PhotonJwt (HS256, mesmo formato do login legado): o cliente usa esse
     # token no AuthenticationValues do Photon (Custom Auth). Sem ele, a
     # conexão Photon é recusada e a partida não inicia.
@@ -327,7 +332,10 @@ def auth_response(row, device_id, is_new=False):
             "expires_in": ACCESS_TTL, "deviceId": device_id, "DeviceId": device_id,
             "PhotonJwt": _photon_jwt, "photonJwt": _photon_jwt,
             "nick": row["nick"], "nickName": row["nick"], "nickNameHash": row["nick_hash"],
-            "isNewUser": is_new, "createNewUser": is_new, "user": public_user(row), "userData": public_user(row)}
+            "BattlePass": _battle_pass, "battlePass": _battle_pass,
+            "HasBattlePass": bool(_battle_pass.get("HasPurchased")),
+            "hasBattlePass": bool(_battle_pass.get("hasPurchased")),
+            "isNewUser": is_new, "createNewUser": is_new, "user": _user, "userData": _user}
 
 def bearer():
     a = request.headers.get("Authorization", "")

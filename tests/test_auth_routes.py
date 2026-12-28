@@ -41,6 +41,12 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(payload["deviceId"], "test-device-route-001")
         self.assertTrue(payload["PhotonJwt"])
         self.assertEqual(payload["user"]["nick"], "Test Player")
+        self.assertTrue(payload["HasBattlePass"])
+        self.assertEqual(payload["BattlePass"]["PassID"], 14)
+        self.assertEqual(
+            [r["TypeInfo"] for r in payload["user"]["BattlePass"]["PremiumPassRewards"]],
+            ["SKIN494", "emote_punch", "emote_kick"],
+        )
 
         tournaments = self.client.post(
             "/api/v2/tournamentGetList",
