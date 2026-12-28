@@ -600,10 +600,13 @@ def legacy_user(row, device_id):
         "NewsVersion": 0, "AvailableNewsVersion": 0, "LatestNewsIdBackend": 0,
         "Emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
         "Animations": ["animation1"], "Footsteps": ["footsteps_smoke"],
-        "HasBattlePass": bool(_battle_pass.get("HasPurchased")),
+        # O cliente 0.46 desserializa estes campos legados antes de abrir o
+        # lobby. As recompensas completas continuam no Shared.json e no
+        # objeto BattlePass; manter as listas legadas simples evita travar a
+        # tela de login em builds que esperam arrays vazios nesse contrato.
+        "HasBattlePass": False,
         "PassTokens": _battle_pass["PassTokens"],
-        "FreePassRewards": _battle_pass["FreePassRewards"],
-        "PremiumPassRewards": _battle_pass["PremiumPassRewards"],
+        "FreePassRewards": [], "PremiumPassRewards": [],
         "KidFriendlyMode": 0, "TermsOfServiceAccepted": True, "SegmentedFeaturesEnabled": [],
         "BattlePass": _battle_pass, "SecondsSinceCreated": 0, "RewardID": "",
         "PhotonJwt": _photon_jwt,
@@ -620,10 +623,9 @@ def legacy_user(row, device_id):
         "skins": ["SKIN1", "SKIN2"],
         "emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
         "animations": ["animation1"], "footsteps": ["footsteps_smoke"],
-        "hasBattlePass": bool(_battle_pass.get("hasPurchased")),
+        "hasBattlePass": False,
         "passTokens": _battle_pass["passTokens"],
-        "freePassRewards": _battle_pass["freePassRewards"],
-        "premiumPassRewards": _battle_pass["premiumPassRewards"],
+        "freePassRewards": [], "premiumPassRewards": [],
         "balances": _balances,
         "availableNewsVersion": 0, "latestNewsIdBackend": 0,
         "battlePass": _battle_pass,
