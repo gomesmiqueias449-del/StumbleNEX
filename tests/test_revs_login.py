@@ -88,9 +88,9 @@ class RevsLoginTests(unittest.TestCase):
         self.assertIn("ASIA", [region["RegionCode"] for region in photon["PhotonRegions"]])
         self.assertIn("SA", [region["RegionCode"] for region in photon["PhotonRegions"]
                              if region["IsAvailable"]])
-        # Evento de teste visivel no hub (SharedGameEvent).
+        # Evento novo visivel no hub (SharedGameEvent).
         events = payload.get("GameEvents") or []
-        self.assertTrue(any(e.get("Id") == "EventoTesteSA" and e.get("Visible") for e in events))
+        self.assertTrue(any(e.get("Id") == "EventoLancamentoSA" and e.get("Visible") and e.get("ActiveOnRuntime") for e in events))
 
     def test_battle_pass_progress_persists_without_granting_purchase(self):
         device_id = f"revs-bp-{secrets.token_hex(8)}"
