@@ -249,26 +249,21 @@ def battle_pass_for_user(user_id):
     separate from balances and tournament tickets; no purchase is inferred.
     """
     row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
-    featured = [
-        {"Amount": 1, "Type": "SKIN", "TypeInfo": "SKIN494"},
-        {"Amount": 1, "Type": "EMOTE", "TypeInfo": "emote_punch", "ActionEmoteId": "AE002_Punch"},
-        {"Amount": 1, "Type": "EMOTE", "TypeInfo": "emote_kick", "ActionEmoteId": "AE003_Slide"},
-    ]
     if row is None:
         seconds = int(os.environ.get("BATTLE_PASS_SECONDS_TO_END", "904064"))
         db().execute(
             """INSERT INTO battle_passes
             (user_id,pass_id,pass_tokens,has_purchased,experience,seconds_to_end,
              premium_pass_rewards,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
-            (user_id, 14, 0, 1, 0, seconds, json.dumps(featured), now_iso()))
+            (user_id, int(os.environ.get("BATTLE_PASS_ID", "72")), 0, 0, 0, seconds, "[]", now_iso()))
         db().commit()
         row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
-    elif row["pass_id"] != 14 or not row["has_purchased"]:
-        # Migração idempotente: contas existentes passam a enxergar o Pass 14
-        # e suas recompensas, sem criar uma nova conta nem perder XP.
-        db().execute("""UPDATE battle_passes SET pass_id=14, has_purchased=1,
-            premium_pass_rewards=?, updated_at=? WHERE user_id=?""",
-            (json.dumps(featured), now_iso(), user_id))
+    elif row["pass_id"] == 14:
+        # Remoção do passe personalizado: preserva XP, mas revoga a compra e
+        # limpa as recompensas que foram injetadas no estado da conta.
+        db().execute("""UPDATE battle_passes SET pass_id=?, has_purchased=0,
+            premium_pass_rewards='[]', updated_at=? WHERE user_id=?""",
+            (int(os.environ.get("BATTLE_PASS_ID", "72")), now_iso(), user_id))
         db().commit()
         row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
     free = json.loads(row["free_pass_rewards"] or "[]")

@@ -22,19 +22,8 @@ class SharedConfigSplitTests(unittest.TestCase):
     def test_login_overlay_has_500_gem_pass(self):
         self.assertEqual(LOGIN["BattlePass"]["PremiumCost"], 500)
         self.assertTrue(all(row.get("PremiumCost") == 500 for row in LOGIN["BattlePasses"]))
-        self.assertEqual(LOGIN["BattlePass"]["FeaturedRewards"], [
-            {"Type": "SKIN", "TypeInfo": "SKIN494"},
-            {"Type": "EMOTE", "TypeInfo": "emote_punch", "ActionEmoteId": "AE002_Punch"},
-            {"Type": "EMOTE", "TypeInfo": "emote_kick", "ActionEmoteId": "AE003_Slide"},
-        ])
-        tiers = LOGIN["BattlePass"]["Tiers"]
-        self.assertEqual(tiers[0]["PremiumReward"][0]["TypeInfo"], "SKIN494")
-        self.assertEqual(tiers[27]["PremiumReward"][0]["TypeInfo"], "emote_punch")
-        self.assertEqual(tiers[28]["PremiumReward"][0]["TypeInfo"], "emote_kick")
-        active = next(row for row in LOGIN["BattlePassRotation"] if row.get("DateID") == 41)
-        self.assertEqual(active["PassID"], 14)
-        self.assertIn("android", active["Platforms"])
-        self.assertEqual(active["StartDate"], "2026-12-28T00:00:00Z")
+        self.assertEqual(LOGIN["BattlePass"]["FeaturedRewards"], [])
+        self.assertFalse(any(row.get("PassID") == 14 for row in LOGIN["BattlePassRotation"]))
 
     def test_login_overlay_has_current_ranked_season(self):
         seasons = LOGIN["RankedPlaySettings"]["Seasons"]
@@ -87,10 +76,12 @@ class SharedConfigSplitTests(unittest.TestCase):
         self.assertTrue(rewards)
         self.assertTrue(all(r["TypeInfo"] == "gems" for r in rewards))
 
-    def test_login_pass_exposes_collectable_action_emotes(self):
-        tiers = LOGIN["BattlePass"]["Tiers"]
-        self.assertEqual(tiers[27]["PremiumReward"][0]["ActionEmoteId"], "AE002_Punch")
-        self.assertEqual(tiers[28]["PremiumReward"][0]["ActionEmoteId"], "AE003_Slide")
+    def test_login_does_not_expose_removed_custom_pass_rewards(self):
+        self.assertEqual(LOGIN["BattlePass"]["FeaturedRewards"], [])
+        pass_rewards = [r for tier in LOGIN["BattlePass"]["Tiers"]
+                        for r in tier.get("PremiumReward", [])]
+        self.assertFalse(any(r.get("TypeInfo") in {"SKIN494", "emote_punch", "emote_kick"}
+                             for r in pass_rewards))
 
 
 if __name__ == "__main__":
