@@ -80,8 +80,17 @@ class RevsLoginTests(unittest.TestCase):
         payload = response.get_json()
         self.assertEqual(payload["BackendUrl"], "https://stumble-past-login.onrender.com")
         photon = payload["PhotonSettings"]
-        self.assertEqual(photon["DefaultPhotonRegionsConfiguration"]["DefaultRegion"], "ASIA")
+        # Padrao SA: servidor sul-americano disponivel e Brasil mapeado p/ SA
+        # (o usuario pediu o servidor SA p/ o torneio classico).
+        regions_cfg = photon["DefaultPhotonRegionsConfiguration"]
+        self.assertEqual(regions_cfg["DefaultRegion"], "SA")
+        self.assertIn({"Country": "BR", "DefaultRegion": "SA"}, regions_cfg["RegionsByCountry"])
         self.assertIn("ASIA", [region["RegionCode"] for region in photon["PhotonRegions"]])
+        self.assertIn("SA", [region["RegionCode"] for region in photon["PhotonRegions"]
+                             if region["IsAvailable"]])
+        # Evento de teste visivel no hub (SharedGameEvent).
+        events = payload.get("GameEvents") or []
+        self.assertTrue(any(e.get("Id") == "EventoTesteSA" and e.get("Visible") for e in events))
 
     def test_battle_pass_progress_persists_without_granting_purchase(self):
         device_id = f"revs-bp-{secrets.token_hex(8)}"

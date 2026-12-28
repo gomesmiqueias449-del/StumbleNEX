@@ -303,6 +303,20 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 def validate_provider(data):
     provider = (data.get("provider") or data.get("providerName") or "").strip()
     params = data.get("parameters") or data
+    # Cliente 0.46 pode chamar userLoginExternal so com o token/identidade
+    # que ja tem (sem provider/uniqueId): os logs da Backbone mostravam 400
+    # repetido a cada poucos segundos e o jogo nunca saia do retry, nao
+    # chegando nem no torneio. Aceita token, deviceId ou uniqueId curto como
+    # credencial de dispositivo (mesmo contrato do userLogin), em vez de 400.
+    if not provider:
+        _tok = str(params.get("accessToken") or params.get("token") or data.get("accessToken") or data.get("token") or "")
+        _p = verify_access(_tok) if _tok else None
+        if _p and _p.get("deviceId"):
+            return "device", hashlib.sha256(str(_p["deviceId"]).encode()).hexdigest(), None, None
+        _any = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
+                   or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+        if _any:
+            return "device", hashlib.sha256(_any.encode()).hexdigest(), None, None
     if not provider:
         provider = "email" if params.get("email") else "anonym"
     p = provider.lower()
@@ -843,6 +857,12 @@ def tournament_json(row, user_id=None, full=True):
         "time": row["time"], "Time": row["time"],
         "invitationOpens": row["invitation_opens"], "invitationCloses": row["invitation_closes"],
         "registrationOpens": row["registration_opens"],
+        # Nomes exatos que o cliente 0.46 le (FIELD_* em Gimmebreak.Backbone.Tournaments.Tournament):
+        # invitationOpenTime/registrationOpenTime/invitationCloseTime. Sem eles o hub
+        # ficava esperando dado que nunca vinha (carregando infinito na escolha de mapa).
+        "invitationOpenTime": row["invitation_opens"], "InvitationOpenTime": row["invitation_opens"],
+        "registrationOpenTime": row["registration_opens"], "RegistrationOpenTime": row["registration_opens"],
+        "invitationCloseTime": row["invitation_closes"], "InvitationCloseTime": row["invitation_closes"],
         "maxInvites": row["max_invites"], "currentInvites": signups,
         "partySize": row["party_size"], "phaseCount": row["phase_count"], "roundCount": row["round_count"],
         "currentPhaseId": row["current_phase_id"], "currentPhaseStarted": row["created_at"],
@@ -857,6 +877,36 @@ def tournament_json(row, user_id=None, full=True):
         "userPosition": None, "userParty": None, "userMatches": [], "bracketMatches": [],
         "data": data,
     }
+    # Campos PascalCase do modelo Tournament do cliente, derivados do payload
+    # armazenado (classic_data ja grava phase/round/settings). O cliente monta
+    # Phases a partir de "phase" e HasAllDataLoaded so fica true com dados
+    # completos; sem isso a tela de mapa/torneio nao terminava de carregar.
+    _phases = data.get("phase") or data.get("phases") or data.get("Phases") or []
+    _rounds = []
+    for _ph in _phases:
+        _rounds.extend(_ph.get("round") or _ph.get("rounds") or _ph.get("Rounds") or [])
+    if not _rounds:
+        _rounds = data.get("round") or []
+    out.update({
+        "InvitationOpens": row["invitation_opens"], "InvitationCloses": row["invitation_closes"],
+        "RegistrationOpens": row["registration_opens"],
+        "MaxInvites": row["max_invites"], "CurrentInvites": signups, "PartySize": row["party_size"],
+        "PhaseCount": row["phase_count"], "RoundCount": row["round_count"],
+        "CurrentPhaseId": row["current_phase_id"], "CurrentPhaseStarted": row["created_at"],
+        "NextPhase": row["time"], "Season": 0, "SeasonPart": 0,
+        "IsInvitationOnly": bool(data.get("isInvitationOnly", False)),
+        "IsAdministrator": bool(row["is_admin"]),
+        "SponsorName": data.get("sponsorName", ""), "SponsorImageUrl": data.get("sponsorImageUrl", ""),
+        "TournamentName": row["name"], "ImageUrl": data.get("image", ""), "IconUrl": data.get("icon", ""),
+        "ThemeColor": data.get("themeColor", ""), "StreamUrl": data.get("streamUrl", ""),
+        "HighlightsUrl": data.get("highlightsUrl", ""),
+        "CashTournament": data.get("cashTournament", False), "CashStatus": data.get("cashStatus", 0),
+        "HasAllDataLoaded": True, "hasAllDataLoaded": True,
+        "Phases": _phases, "phases": _phases,
+        "UserMatches": [], "AllMatches": [], "allMatches": [],
+        "UserActiveMatch": None, "userActiveMatch": None,
+        "PartySizePascal": row["party_size"],
+    })
     if full:
         out["tournamentData"] = data
     return out
@@ -897,11 +947,53 @@ def t_data():
     matches = db().execute("SELECT * FROM tournament_matches WHERE tournament_id=? ORDER BY id", (row["id"],)).fetchall()
     def mjson(m):
         users = json.loads(m["users"] or "[]")
-        return {"id": m["id"], "matchId": m["match_id"], "phaseId": m["phase_id"], "groupId": m["group_id"],
-                "roundId": m["round_id"], "secret": m["secret"], "deadline": m["deadline"],
-                "status": m["status"], "users": users, "playedGameCount": 0, "gameSessions": []}
+        # PascalCase + camelCase: o cliente le TournamentMatch (Id/PhaseId/RoundId/
+        # Secret/Deadline/Status/Users/GameSessions) via LoadJsonAllMatches.
+        sess = db().execute("SELECT * FROM game_sessions WHERE match_id=? ORDER BY id", (m["match_id"],)).fetchall()
+        sessions = [{"id": s["id"], "gameSessionId": s["id"], "GameSessionId": s["id"],
+                     "tournamentId": s["tournament_id"], "matchId": s["match_id"],
+                     "userId": s["user_id"], "levelId": s["level_id"], "LevelId": s["level_id"],
+                     "result": s["result"], "createdAt": s["created_at"]} for s in sess]
+        return {"id": m["id"], "Id": m["id"], "matchId": m["match_id"], "MatchId": m["match_id"],
+                "phaseId": m["phase_id"], "PhaseId": m["phase_id"], "groupId": m["group_id"], "GroupId": m["group_id"],
+                "roundId": m["round_id"], "RoundId": m["round_id"], "secret": m["secret"], "Secret": m["secret"],
+                "deadline": m["deadline"], "Deadline": m["deadline"],
+                "status": m["status"], "Status": m["status"], "users": users, "Users": users,
+                "playedGameCount": len(sessions), "PlayedGameCount": len(sessions),
+                "gameSessions": sessions, "GameSessions": sessions, "winScore": 0, "WinScore": 0}
     out["userMatches"] = [mjson(m) for m in matches if any(u.get("userId")==p["sub"] for u in json.loads(m["users"] or "[]"))]
     out["bracketMatches"] = [mjson(m) for m in matches]
+    # Torneio Running (classico/teste) sem partida/sessao semeada deixava o
+    # cliente esperando a partida que nunca vinha (infinito na escolha de mapa).
+    # Se o usuario ja esta inscrito e nao tem partida, cria 1 partida + 1 sessao.
+    if row["status"] == 5 and out.get("signedUp") and not out["userMatches"]:
+        me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
+        _users = [{"userId": p["sub"], "UserId": p["sub"], "nick": me["nick"] if me else "Player",
+                   "Nick": me["nick"] if me else "Player"}]
+        _mid = int(time.time()) % 100000000
+        _deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+        db().execute("INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (row["id"], _mid, 1, 0, 1, secrets.token_hex(8), _deadline, 1, json.dumps(_users)))
+        db().commit()
+        _level = secrets.choice(ALL_MAPS)
+        db().execute("INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
+                     (row["id"], _mid, p["sub"], _level, None, now_iso()))
+        db().commit()
+        matches = db().execute("SELECT * FROM tournament_matches WHERE tournament_id=? ORDER BY id", (row["id"],)).fetchall()
+        out["userMatches"] = [mjson(m) for m in matches if any(u.get("userId")==p["sub"] for u in json.loads(m["users"] or "[]"))]
+        out["bracketMatches"] = [mjson(m) for m in matches]
+    out["UserMatches"] = out["userMatches"]
+    out["AllMatches"] = out["bracketMatches"]
+    out["allMatches"] = out["bracketMatches"]
+    out["UserActiveMatch"] = out["userMatches"][0] if out["userMatches"] else None
+    out["userActiveMatch"] = out["UserActiveMatch"]
+    if out.get("userPosition"):
+        _up = dict(out["userPosition"])
+        _up.update({"PhaseId": _up.get("phaseId"), "RankPosition": _up.get("rankPosition"),
+                    "Position": _up.get("position"), "MatchLoses": _up.get("matchLoses"),
+                    "TotalPoints": _up.get("totalPoints"), "GroupId": _up.get("groupId")})
+        out["userPosition"] = _up
+        out["UserPosition"] = _up
     party = db().execute("SELECT * FROM parties WHERE tournament_id=? AND owner_id=?", (row["id"], p["sub"])).fetchone()
     if party: out["userParty"] = {"partyId": party["code"], "code": party["code"], "users": json.loads(party["members"] or "[]")}
     return jsonify(out)
@@ -916,6 +1008,22 @@ def t_signup():
         return err(400, "Registration has not opened yet, come back later to sign up for this tournament.", "registration_closed", 400)
     db().execute("INSERT OR IGNORE INTO tournament_signups VALUES (?,?)", (row["id"], p["sub"]))
     db().commit()
+    # Torneio ja Running: cria a partida do usuario na hora da inscricao.
+    # Sem isso o GetData vinha com userMatches vazio e o cliente esperava
+    # uma partida que nunca era criada (infinito na escolha de mapa).
+    if row["status"] == 5:
+        _has = db().execute("SELECT 1 FROM tournament_matches WHERE tournament_id=? AND users LIKE ?", (row["id"], f'%"userId": {p["sub"]}%')).fetchone()
+        if not _has:
+            me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
+            _users = [{"userId": p["sub"], "UserId": p["sub"], "nick": me["nick"] if me else "Player",
+                       "Nick": me["nick"] if me else "Player"}]
+            _mid = int(time.time()) % 100000000
+            _deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+            db().execute("INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
+                         (row["id"], _mid, 1, 0, 1, secrets.token_hex(8), _deadline, 1, json.dumps(_users)))
+            db().execute("INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
+                         (row["id"], _mid, p["sub"], secrets.choice(ALL_MAPS), None, now_iso()))
+            db().commit()
     return jsonify({"signedUp": True, "isSignedUp": True, "tournamentId": row["id"], "userId": p["sub"]})
 
 @app.route("/api/v1/tournamentGetScores", methods=["POST"])
@@ -1080,6 +1188,8 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
     for i in range(1, rounds+1):
         rounds_json.append({
             "id": i, "Id": i, "maxLength": 300, "minGameLength": 30, "winScore": 100,
+            "MaxLength": 300, "MinGameLength": 30, "WinScore": 100, "MaxGameCount": len(maps),
+            "AllowSkip": False, "allowSkip": False,
             "maxGameCount": len(maps),
             "gamePointDistribution": "1:10,2:8,3:6,4:4,5:2",
             "matchPointDistribution": "1:25,2:18,3:12,4:8",
@@ -1087,22 +1197,34 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
             "excludeLevelIds": "",
             "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": ""},
         })
+    # Fase no formato TournamentPhase do cliente (Id/Type/MaxPlayers/MaxTeams/
+    # MaxLoses/Rounds + MinTeamsPerMatch/MaxTeamsPerMatch/GroupCount/...).
+    phase_json = [{"id": 1, "Id": 1, "type": 1, "Type": 1, "maxPlayers": 32, "MaxPlayers": 32,
+                   "maxTeams": 16, "MaxTeams": 16, "maxLoses": 1, "MaxLoses": 1,
+                   "minTeamsPerMatch": 1, "MinTeamsPerMatch": 1, "maxTeamsPerMatch": 16, "MaxTeamsPerMatch": 16,
+                   "groupCount": 1, "GroupCount": 1, "minCheckinsPerTeam": 1, "MinCheckinsPerTeam": 1,
+                   "isLoserBracketSeeded": False, "IsLoserBracketSeeded": False, "isSkipAllowed": False, "IsSkipAllowed": False,
+                   "scores": [], "Scores": [], "round": rounds_json, "rounds": rounds_json, "Rounds": rounds_json}]
     return {
         "tournamentData": {
             "id": 0, "type": 0, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
             "minCheckinsPerTeam": 1, "groupCount": 1, "seedLoserBracket": False,
             "allowedRebuyCount": 0, "allowedRebuyUntilRoundId": 0, "rebuyPrice": 0,
+            "Id": 0, "Type": 0, "MinTeamsPerMatch": 1, "MaxTeamsPerMatch": 16,
+            "MinCheckinsPerTeam": 1, "GroupCount": 1, "SeedLoserBracket": False,
+            "AllowedRebuyCount": 0, "AllowedRebuyUntilRoundId": 0, "RebuyPrice": 0,
             "invitationSetting": {"isInvitationOnly": False, "maxInvites": 0},
             "requirements": {"minRank": 0},
-            "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16},
-            "phase": [{"id": 1, "Id": 1, "round": rounds_json}],
+            "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
+                             "MaxTeams": 16, "MaxLoses": 1, "MinTeamsPerMatch": 1, "MaxTeamsPerMatch": 16},
+            "phase": phase_json, "Phase": phase_json, "phases": phase_json, "Phases": phase_json,
             "prizeSetting": {"reward": [{"fromPlace": 1, "toPlace": 1, "potShare": 1.0, "text": "1º lugar", "items": [], "images": []}]},
         },
         "invitationSetting": {"isInvitationOnly": False},
         "requirements": {"minRank": 0},
-        "rulesSetting": {"maxTeams": 16, "maxLoses": 1},
-        "phase": [{"id": 1, "Id": 1, "round": rounds_json}],
-        "round": rounds_json,
+        "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "MaxTeams": 16, "MaxLoses": 1},
+        "phase": phase_json, "Phase": phase_json, "phases": phase_json, "Phases": phase_json,
+        "round": rounds_json, "rounds": rounds_json, "Rounds": rounds_json,
         "prizeSetting": {"reward": []},
         "descriptionData": [{"language": "pt", "name": name, "description": "Torneio clássico com todos os mapas"}],
         "sponsorData": {"sponsorName": ""}, "streamData": {"streamLink": ""},
@@ -1110,7 +1232,7 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
         "overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
         "maps": maps, "allMaps": maps,
         "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
-                    "regionServer": "", "regionCluster": ""},
+                    "regionServer": "SA", "regionCluster": "SA", "RegionServer": "SA", "RegionCluster": "SA"},
         "isInvitationOnly": False,
     }
 

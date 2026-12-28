@@ -45,6 +45,60 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()["errorReference"], "invalid_login_params")
 
+    def test_external_login_accepts_token_only_payload(self):
+        # Regressao do carregando infinito: o cliente 0.46 chamava
+        # userLoginExternal so com token/identidade (sem provider/uniqueId) e
+        # a Backbone respondia 400 repetido a cada poucos segundos; o jogo
+        # nunca saia do retry e nao chegava no torneio. Com accessToken valido
+        # o login externo precisa responder 200 com novo accessToken.
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-tokenonly-001",
+                  "nickName": "Token Player"})
+        self.assertEqual(login.status_code, 200)
+        access = login.get_json()["accessToken"]
+        response = self.client.post("/api/v1/userLoginExternal", json={"accessToken": access})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["accessToken"])
+
+    def test_external_login_accepts_short_unique_id(self):
+        # Regressao do mesmo loop: uniqueId curto (deviceId do aparelho) sem
+        # provider nao pode cair no 400 de anonym (64..450).
+        response = self.client.post(
+            "/api/v1/userLoginExternal", json={"uniqueId": "test-device-short-001"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["accessToken"])
+
+    def test_tournament_get_data_pascal_case_and_seeded_match(self):
+        # Regressao do carregando infinito na escolha de mapa: o cliente le
+        # Tournament em PascalCase (Phases/Rounds/HasAllDataLoaded/
+        # UserMatches/UserActiveMatch). Apos signup num torneio Running, o
+        # GetData precisa vir completo e com partida+sessao semeadas.
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-tourn-001",
+                  "nickName": "Tourn Player"})
+        self.assertEqual(login.status_code, 200)
+        headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
+        created = self.client.post(
+            "/admin/api/tournaments",
+            json={"preset": "classico", "name": "Torneio Teste Regressao", "status": 5})
+        self.assertEqual(created.status_code, 201)
+        tid = created.get_json()["tournament"]["id"]
+        signup = self.client.post("/api/v1/tournamentSignup", json={"tournamentId": tid}, headers=headers)
+        self.assertEqual(signup.status_code, 200)
+        data = self.client.post("/api/v2/tournamentGetData", json={"tournamentId": tid}, headers=headers)
+        self.assertEqual(data.status_code, 200)
+        payload = data.get_json()
+        self.assertTrue(payload["HasAllDataLoaded"])
+        self.assertTrue(payload["Phases"])
+        self.assertTrue(payload["Phases"][0]["Rounds"])
+        self.assertEqual(payload["Phases"][0]["Rounds"][0]["OverrideLevelIds"] if "OverrideLevelIds" in payload["Phases"][0]["Rounds"][0] else payload["Phases"][0]["Rounds"][0]["overrideLevelIds"][:9], "BouncyBlo")
+        self.assertTrue(payload["UserMatches"])
+        self.assertTrue(payload["UserActiveMatch"])
+        self.assertTrue(payload["UserActiveMatch"]["GameSessions"])
+        self.assertTrue(payload["UserActiveMatch"]["GameSessions"][0]["LevelId"])
+
     def test_health_advertises_external_login_route(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
