@@ -22,6 +22,15 @@ class SharedConfigSplitTests(unittest.TestCase):
     def test_login_overlay_has_500_gem_pass(self):
         self.assertEqual(LOGIN["BattlePass"]["PremiumCost"], 500)
         self.assertTrue(all(row.get("PremiumCost") == 500 for row in LOGIN["BattlePasses"]))
+        self.assertEqual(LOGIN["BattlePass"]["FeaturedRewards"], [
+            {"Type": "SKIN", "TypeInfo": "SKIN494"},
+            {"Type": "EMOTE", "TypeInfo": "emote_punch", "ActionEmoteId": "AE002_Punch"},
+            {"Type": "EMOTE", "TypeInfo": "emote_kick", "ActionEmoteId": "AE003_Slide"},
+        ])
+        tiers = LOGIN["BattlePass"]["Tiers"]
+        self.assertEqual(tiers[0]["PremiumReward"][0]["TypeInfo"], "SKIN494")
+        self.assertEqual(tiers[27]["PremiumReward"][0]["TypeInfo"], "emote_punch")
+        self.assertEqual(tiers[28]["PremiumReward"][0]["TypeInfo"], "emote_kick")
 
     def test_login_overlay_has_current_ranked_season(self):
         seasons = LOGIN["RankedPlaySettings"]["Seasons"]

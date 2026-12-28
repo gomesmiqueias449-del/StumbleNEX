@@ -246,6 +246,13 @@ class AuthRouteTests(unittest.TestCase):
         self.assertTrue(payload["UserActiveMatch"])
         self.assertTrue(payload["UserActiveMatch"]["GameSessions"])
         self.assertTrue(payload["UserActiveMatch"]["GameSessions"][0]["LevelId"])
+        matches = payload["UserMatches"]
+        self.assertEqual([m["RoundId"] for m in matches[:3]], [1, 2, 3])
+        self.assertEqual([m["GameSessions"][0]["LevelId"] for m in matches[:3]],
+                         ["level1_whirly", "level18_jungle", "level19_block"])
+        # Repetir GetData não pode duplicar partidas/sessões.
+        again = self.client.post("/api/v2/tournamentGetData", json={"tournamentId": tid}, headers=headers)
+        self.assertEqual([m["RoundId"] for m in again.get_json()["UserMatches"][:3]], [1, 2, 3])
 
     def test_health_advertises_external_login_route(self):
         response = self.client.get("/health")

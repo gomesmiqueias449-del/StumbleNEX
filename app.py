@@ -1069,6 +1069,40 @@ def tournament_json(row, user_id=None, full=True):
 def get_tournament(tid):
     return db().execute("SELECT * FROM tournaments WHERE id=?", (tid,)).fetchone()
 
+# Seeds the first three tournament rounds with Photon-facing match/session
+# contracts. This only publishes metadata and GameSessions; Photon still creates
+# and owns the actual rooms/matchmaking flow.
+def ensure_round_matches(row, user_id, max_rounds=3):
+    if row["status"] != 5:
+        return
+    existing = db().execute(
+        "SELECT round_id FROM tournament_matches WHERE tournament_id=? AND users LIKE ?",
+        (row["id"], f'%"userId": {user_id}%')).fetchall()
+    existing_rounds = {int(x["round_id"]) for x in existing}
+    count = min(int(row["round_count"] or 0), max_rounds)
+    if count <= 0:
+        return
+    me = db().execute("SELECT nick FROM users WHERE id=?", (user_id,)).fetchone()
+    user = [{"userId": user_id, "UserId": user_id,
+             "nick": me["nick"] if me else "Player",
+             "Nick": me["nick"] if me else "Player"}]
+    # These IDs are present in RoundLevels_v2 for Android and allowed in rounds 1–3.
+    valid_levels = {1: "level1_whirly", 2: "level18_jungle", 3: "level19_block"}
+    deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    for round_id in range(1, count + 1):
+        if round_id in existing_rounds:
+            continue
+        match_id = int(time.time() * 1000) % 1000000000
+        while db().execute("SELECT 1 FROM tournament_matches WHERE match_id=?", (match_id,)).fetchone():
+            match_id += 1
+        db().execute(
+            "INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
+            (row["id"], match_id, 1, 0, round_id, secrets.token_hex(8), deadline, 1, json.dumps(user)))
+        db().execute(
+            "INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
+            (row["id"], match_id, user_id, valid_levels[round_id], None, now_iso()))
+    db().commit()
+
 def body(): return request.get_json(silent=True) or {}
 def tid_of(d=None):
     d = d if d is not None else body()
@@ -1119,22 +1153,10 @@ def t_data():
                 "gameSessions": sessions, "GameSessions": sessions, "winScore": 0, "WinScore": 0}
     out["userMatches"] = [mjson(m) for m in matches if any(u.get("userId")==p["sub"] for u in json.loads(m["users"] or "[]"))]
     out["bracketMatches"] = [mjson(m) for m in matches]
-    # Torneio Running (classico/teste) sem partida/sessao semeada deixava o
-    # cliente esperando a partida que nunca vinha (infinito na escolha de mapa).
-    # Se o usuario ja esta inscrito e nao tem partida, cria 1 partida + 1 sessao.
-    if row["status"] == 5 and out.get("signedUp") and not out["userMatches"]:
-        me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
-        _users = [{"userId": p["sub"], "UserId": p["sub"], "nick": me["nick"] if me else "Player",
-                   "Nick": me["nick"] if me else "Player"}]
-        _mid = int(time.time()) % 100000000
-        _deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-        db().execute("INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
-                     (row["id"], _mid, 1, 0, 1, secrets.token_hex(8), _deadline, 1, json.dumps(_users)))
-        db().commit()
-        _level = secrets.choice(ALL_MAPS)
-        db().execute("INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
-                     (row["id"], _mid, p["sub"], _level, None, now_iso()))
-        db().commit()
+    # Publica, de forma idempotente, as sessões das rodadas 1, 2 e 3.
+    # A sala continua sendo criada exclusivamente pelo Photon Realtime/Quantum.
+    if row["status"] == 5 and out.get("signedUp"):
+        ensure_round_matches(row, p["sub"], max_rounds=3)
         matches = db().execute("SELECT * FROM tournament_matches WHERE tournament_id=? ORDER BY id", (row["id"],)).fetchall()
         out["userMatches"] = [mjson(m) for m in matches if any(u.get("userId")==p["sub"] for u in json.loads(m["users"] or "[]"))]
         out["bracketMatches"] = [mjson(m) for m in matches]
@@ -1168,22 +1190,9 @@ def t_signup():
             return err(400, "Registration has not opened yet, come back later to sign up for this tournament.", "registration_not_open", 400)
     db().execute("INSERT OR IGNORE INTO tournament_signups VALUES (?,?)", (row["id"], p["sub"]))
     db().commit()
-    # Torneio ja Running: cria a partida do usuario na hora da inscricao.
-    # Sem isso o GetData vinha com userMatches vazio e o cliente esperava
-    # uma partida que nunca era criada (infinito na escolha de mapa).
+    # Semeia as três primeiras rodadas sem duplicar partidas em retries.
     if row["status"] == 5:
-        _has = db().execute("SELECT 1 FROM tournament_matches WHERE tournament_id=? AND users LIKE ?", (row["id"], f'%"userId": {p["sub"]}%')).fetchone()
-        if not _has:
-            me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
-            _users = [{"userId": p["sub"], "UserId": p["sub"], "nick": me["nick"] if me else "Player",
-                       "Nick": me["nick"] if me else "Player"}]
-            _mid = int(time.time()) % 100000000
-            _deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-            db().execute("INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
-                         (row["id"], _mid, 1, 0, 1, secrets.token_hex(8), _deadline, 1, json.dumps(_users)))
-            db().execute("INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
-                         (row["id"], _mid, p["sub"], secrets.choice(ALL_MAPS), None, now_iso()))
-            db().commit()
+        ensure_round_matches(row, p["sub"], max_rounds=3)
     return jsonify({"signedUp": True, "isSignedUp": True, "tournamentId": row["id"], "userId": p["sub"]})
 
 @app.route("/api/v1/tournamentGetScores", methods=["POST"])
