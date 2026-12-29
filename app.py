@@ -1,5 +1,5 @@
 """
-Backend NOVA — Stumble Past (stumblepast0.1.3.apk)
+Backend NOVA — StumbleNexbackb (stumblepast0.1.3.apk)
 Login + Backbone de torneio (Gimmebreak.Backbone, igual ao APK) + painel admin
 para enviar o torneio clássico ao jogo, com todos os mapas.
 
@@ -1758,7 +1758,7 @@ def admin_regions():
     return jsonify({"regions": regions, "default": "SA" if any(r["code"] == "SA" for r in regions) else (regions[0]["code"] if regions else "")})
 
 PANEL_HTML = r"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Stumble Past — Painel Backbone</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>StumbleNexbackb — Painel Backbone</title>
 <style>
 :root{color-scheme:dark}body{font-family:system-ui;background:#0f1226;color:#e8eaf6;margin:0;padding:24px;max-width:1200px;margin-inline:auto}
 .card{background:#1b1f3a;border:1px solid #2a2f55;border-radius:14px;padding:20px;margin-bottom:18px}
@@ -1770,7 +1770,7 @@ table{width:100%;border-collapse:collapse;overflow:auto}td,th{padding:9px;border
 #preview{display:none;max-width:260px;max-height:120px;object-fit:cover;border-radius:8px;margin-top:8px}.actions{display:flex;gap:6px}.actions button{width:auto;white-space:nowrap}
 @media(max-width:650px){body{padding:12px}.table-wrap{overflow-x:auto}table{min-width:820px}}
 </style></head><body>
-<h1>Stumble Past — Painel da Backbone</h1>
+<h1>StumbleNexbackb — Painel da Backbone</h1>
 <div class="card"><strong id="stats"></strong><p class="note">O botão publica o torneio nesta Backbone; ele aparece ao jogo em <code>tournamentGetList</code>.</p></div>
 <div class="card"><h2>Publicar torneio clássico</h2>
 <div class="grid">
