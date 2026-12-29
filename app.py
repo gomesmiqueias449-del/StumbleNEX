@@ -211,15 +211,15 @@ def photon_region_options():
         return [{"code": "SA", "name": labels["SA"], "available": True}]
 
 def activate_scheduled_tournament(row):
-    """Ativa torneios agendados/abertos quando chega o horário de início."""
-    if not row or row["status"] not in (0, 1) or not row["time"]:
+    """Ativa torneios agendados na primeira consulta da Backbone após o horário."""
+    if not row or row["status"] != 0 or not row["time"]:
         return row
     try:
         start = parse_panel_datetime(row["time"])
     except ValueError:
         return row
     if start and start <= datetime.now(timezone.utc):
-        db().execute("UPDATE tournaments SET status=5 WHERE id=? AND status IN (0,1)", (row["id"],))
+        db().execute("UPDATE tournaments SET status=5 WHERE id=? AND status=0", (row["id"],))
         db().commit()
         return get_tournament(row["id"])
     return row
@@ -1401,9 +1401,7 @@ def t_list():
     rows = [activate_scheduled_tournament(r) for r in rows]
     total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
     items = [tournament_json(r, p["sub"], full=False) for r in rows]
-    return jsonify({"tournaments": items, "Tournaments": items,
-                    "tournamentList": items, "TournamentList": items,
-                    "items": items, "results": items,
+    return jsonify({"tournaments": items, "items": items, "results": items,
                     "totalCount": total, "total": total, "page": page, "maxResults": maxr})
 
 @app.route("/api/v2/tournamentGetData", methods=["POST"])
@@ -1743,44 +1741,31 @@ def admin_create():
         if len(image_url) > 2048 or (image_url and
                 (urlparse(image_url).scheme not in ("http", "https") or not urlparse(image_url).netloc)):
             raise ValueError("A imagem precisa ser uma URL pública HTTP ou HTTPS válida.")
-        now_dt = datetime.now(timezone.utc)
         requested_start = d.get("startAt") or d.get("time")
-        # O APK lista torneios Upcoming (status 0/1); Running (5) some da
-        # tela Torneios. Sem agenda manual, publica já com inscrições abertas
-        # e início automático em 24h para permanecer visível no cliente.
-        start_dt = parse_panel_datetime(requested_start) if requested_start else now_dt + timedelta(hours=24)
+        if requested_start:
+            start_dt = parse_panel_datetime(requested_start)
+        else:
+            start_dt = datetime.now(timezone.utc)
         if not start_dt:
-            start_dt = now_dt
+            start_dt = datetime.now(timezone.utc)
         start = now_iso(start_dt)
         end_requested = d.get("endAt") or d.get("endTime") or d.get("finishAt")
-        end_dt = parse_panel_datetime(end_requested) if end_requested else start_dt + timedelta(hours=24)
-        if end_dt <= start_dt:
+        end_dt = parse_panel_datetime(end_requested) if end_requested else None
+        if end_dt and end_dt <= start_dt:
             raise ValueError("O horário de encerramento deve ser posterior ao início.")
-        # Sem horário explícito, abrir inscrições imediatamente e mantê-las
-        # abertas até 24h depois do início, em vez de fechar no próprio início.
-        registration_dt = parse_panel_datetime(d.get("registrationOpens")) if d.get("registrationOpens") else now_dt
-        registration = now_iso(registration_dt or now_dt)
-        invitation_open_dt = parse_panel_datetime(d.get("invitationOpens")) if d.get("invitationOpens") else registration_dt
-        invitation_close_dt = parse_panel_datetime(d.get("invitationCloses")) if d.get("invitationCloses") else end_dt
-        if invitation_open_dt and invitation_close_dt and invitation_close_dt <= invitation_open_dt:
-            raise ValueError("O fechamento dos convites deve ser posterior à abertura.")
-        invitation_opens = now_iso(invitation_open_dt or registration_dt or now_dt)
-        invitation_closes = now_iso(invitation_close_dt or end_dt)
+        registration = d.get("registrationOpens") or start
+        registration_dt = parse_panel_datetime(registration)
+        if registration_dt:
+            registration = now_iso(registration_dt)
         if d.get("status") is None:
-            if start_dt <= now_dt:
-                status = 5
-            elif invitation_open_dt and invitation_open_dt <= now_dt:
-                status = 1
-            else:
-                status = 0
+            status = 5 if start_dt <= datetime.now(timezone.utc) else 0
         else:
             status = int(d["status"])
         data = classic_data(name, d.get("maps") or list(ALL_MAPS),
                             int(d.get("startInHours") or 1), rounds, region=region,
                             image_url=image_url, gems=gems, start_at=start_dt)
-        data["endAt"] = now_iso(end_dt)
-        if name == "Torneio Clássico":
-            data["_clientUpcomingVisible"] = True
+        if end_dt:
+            data["endAt"] = now_iso(end_dt)
     except (TypeError, ValueError) as exc:
         return err(400, str(exc), "invalid_tournament", 400)
     if d.get("preset", "classico") == "classico" and name == "Torneio Clássico":
@@ -1796,7 +1781,9 @@ def admin_create():
             db().execute(
                 "UPDATE tournaments SET type=?,status=?,data=?,time=?,invitation_opens=?,invitation_closes=?,registration_opens=?,round_count=? WHERE id=?",
                 (int(d.get("type") or 0), status, json.dumps(data), start,
-                 invitation_opens, invitation_closes, registration, rounds, existing["id"]))
+                 d.get("invitationOpens") or registration,
+                 d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start),
+                 registration, rounds, existing["id"]))
             db().commit()
             row = get_tournament(existing["id"])
             return jsonify({"ok": True, "updated": True,
@@ -1804,7 +1791,8 @@ def admin_create():
     cur = db().execute(
         "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (name, int(d.get("type") or 0), status, json.dumps(data), start,
-         invitation_opens, invitation_closes, registration,
+         d.get("invitationOpens") or registration,
+         d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start), registration,
          int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, rounds, 1,
          1 if d.get("isAdmin", True) else 0, now_iso()))
     db().commit()
@@ -1948,46 +1936,16 @@ def seed_tournament():
             conn = db()
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT * FROM tournaments WHERE lower(trim(name))=lower(?) LIMIT 1",
+                "SELECT id FROM tournaments WHERE lower(trim(name))=lower(?) LIMIT 1",
                 ("Torneio Clássico",)).fetchone()
             if existing:
-                # Migração única do seed antigo: ele era criado como Running
-                # (5), e o APK o escondia na lista de torneios upcoming.
-                # Só remapear o seed sem inscritos e marcado como admin;
-                # torneios em uso ou registros arbitrários ficam intactos.
-                existing_data = json.loads(existing["data"] or "{}")
-                if (existing["is_admin"] and existing["status"] == 5
-                        and not existing_data.get("_clientUpcomingVisible")):
-                    signups = conn.execute(
-                        "SELECT COUNT(*) FROM tournament_signups WHERE tournament_id=?",
-                        (existing["id"],)).fetchone()[0]
-                    if not signups:
-                        now_dt = datetime.now(timezone.utc)
-                        start_dt = now_dt + timedelta(hours=24)
-                        end_dt = start_dt + timedelta(hours=24)
-                        opens = now_iso(now_dt)
-                        start = now_iso(start_dt)
-                        closes = now_iso(end_dt)
-                        existing_data["endAt"] = closes
-                        existing_data["_clientUpcomingVisible"] = True
-                        conn.execute(
-                            "UPDATE tournaments SET status=1,data=?,time=?,invitation_opens=?,"
-                            "invitation_closes=?,registration_opens=? WHERE id=?",
-                            (json.dumps(existing_data), start, opens, closes, opens, existing["id"]))
                 conn.commit()
                 return
-            now_dt = datetime.now(timezone.utc)
-            start_dt = now_dt + timedelta(hours=24)
-            end_dt = start_dt + timedelta(hours=24)
-            data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5, start_at=start_dt)
-            data["endAt"] = now_iso(end_dt)
-            data["_clientUpcomingVisible"] = True
-            start = now_iso(start_dt)
-            opens = now_iso(now_dt)
-            closes = now_iso(end_dt)
+            data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5)
+            start = now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
             conn.execute(
                 "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("Torneio Clássico", 0, 1, json.dumps(data), start, opens, closes, opens, 0, 1, 1, 5, 1, 1, now_iso()))
+                ("Torneio Clássico", 0, 5, json.dumps(data), start, start, start, start, 0, 1, 1, 5, 1, 1, now_iso()))
             conn.commit()
     except Exception:
         app.logger.exception("Falha ao garantir Torneio Clássico na Backbone")

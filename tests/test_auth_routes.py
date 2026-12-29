@@ -3,7 +3,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 
 _TEST_DB = tempfile.NamedTemporaryFile(prefix="backbone-tests-", suffix=".db", delete=False)
@@ -214,7 +214,7 @@ class AuthRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
         tournament = response.get_json()["tournament"]
-        self.assertEqual(tournament["status"], 1)
+        self.assertEqual(tournament["status"], 0)
         self.assertEqual(tournament["time"], "2099-01-01T12:30:00Z")
         data = tournament["data"]
         self.assertEqual(data["setting"]["RegionServer"], "EU")
@@ -236,7 +236,8 @@ class AuthRouteTests(unittest.TestCase):
         headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
         signup = self.client.post(
             "/api/v1/tournamentSignup", json={"tournamentId": tournament["id"]}, headers=headers)
-        self.assertEqual(signup.status_code, 200)
+        self.assertEqual(signup.status_code, 400)
+        self.assertEqual(signup.get_json()["errorReference"], "registration_not_open")
 
         with backend.app.app_context():
             backend.db().execute(
@@ -255,14 +256,10 @@ class AuthRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
         tournament = response.get_json()["tournament"]
-        self.assertEqual(tournament["status"], 1)
+        self.assertEqual(tournament["status"], 5)
         self.assertEqual(tournament["RegionServer"], "SA")
-        self.assertGreater(
-            backend.parse_panel_datetime(tournament["time"]),
-            datetime.now(timezone.utc),
-        )
         self.assertLessEqual(
-            backend.parse_panel_datetime(tournament["registrationOpens"]),
+            backend.parse_panel_datetime(tournament["time"]),
             datetime.now(timezone.utc),
         )
 
@@ -271,16 +268,10 @@ class AuthRouteTests(unittest.TestCase):
         headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
         listing = self.client.post("/api/v2/tournamentGetList", json={}, headers=headers)
         self.assertEqual(listing.status_code, 200)
-        list_payload = listing.get_json()
-        game_tournaments = list_payload["tournaments"]
-        self.assertEqual(list_payload["Tournaments"], game_tournaments)
-        self.assertEqual(list_payload["TournamentList"], game_tournaments)
+        game_tournaments = listing.get_json()["tournaments"]
         published = next(t for t in game_tournaments if t["id"] == tournament["id"])
-        self.assertEqual(published["status"], 1)
+        self.assertEqual(published["status"], 5)
         self.assertEqual(published["setting"]["RegionServer"], "SA")
-        signup = self.client.post(
-            "/api/v1/tournamentSignup", json={"tournamentId": tournament["id"]}, headers=headers)
-        self.assertEqual(signup.status_code, 200)
         requirements = published["data"]["tournament-data"]["invitation-setting"]["requirements"]
         self.assertEqual(
             requirements["custom-requirement"],
@@ -311,17 +302,13 @@ class AuthRouteTests(unittest.TestCase):
             "/admin/api/tournaments", json={"region": "SA", "imageUrl": "javascript:alert(1)"})
         self.assertEqual(bad_image.status_code, 400)
 
-    def test_panel_exposes_immediate_publish_controls(self):
+    def test_panel_exposes_region_image_prize_and_datetime_controls(self):
         response = self.client.get("/painel/")
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
         for control in ("/admin/api/regions", "id=\"region\"", "id=\"imageUrl\"",
-                        "id=\"gems\"", "publicado imediatamente no jogo",
-                        "início será automático em 24 horas", "status:1",
-                        "Publicar torneio clássico na Backbone"):
+                        "id=\"gems\"", "id=\"startAt\"", "Publicar torneio clássico na Backbone"):
             self.assertIn(control, html)
-        self.assertNotIn("status:5", html)
-        self.assertNotIn('id="startAt"', html)
 
     def test_panel_and_admin_api_require_login(self):
         anonymous = backend.app.test_client()
@@ -343,25 +330,6 @@ class AuthRouteTests(unittest.TestCase):
         tournament = response.get_json()["tournament"]
         self.assertEqual(tournament["roundCount"], 14)
         self.assertEqual(tournament["endAt"], "2099-12-29T13:10:00Z")
-
-    def test_admin_create_defaults_to_open_registration_and_24_hour_window(self):
-        response = self.client.post(
-            "/admin/api/tournaments",
-            json={"name": "Torneio Agenda Padrão", "region": "SA",
-                  "startAt": "2099-12-29T12:30:00Z"},
-        )
-        self.assertEqual(response.status_code, 201)
-        tournament = response.get_json()["tournament"]
-        self.assertEqual(tournament["status"], 1)
-        start = datetime.fromisoformat(tournament["time"].replace("Z", "+00:00"))
-        registration = datetime.fromisoformat(tournament["registrationOpens"].replace("Z", "+00:00"))
-        invitation_open = datetime.fromisoformat(tournament["invitationOpens"].replace("Z", "+00:00"))
-        invitation_close = datetime.fromisoformat(tournament["invitationCloses"].replace("Z", "+00:00"))
-        end = datetime.fromisoformat(tournament["endAt"].replace("Z", "+00:00"))
-        self.assertLess(registration, start)
-        self.assertEqual(invitation_open, registration)
-        self.assertEqual(invitation_close, start + timedelta(hours=24))
-        self.assertEqual(end, invitation_close)
 
     def test_tournament_get_data_pascal_case_and_seeded_match(self):
         # Regressao do carregando infinito na escolha de mapa: o cliente le
