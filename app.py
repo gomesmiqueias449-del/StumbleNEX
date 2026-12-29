@@ -603,7 +603,7 @@ def login_core(data, require_existing):
 def ping(): return jsonify({"pong": True, "serverTime": now_iso()})
 
 @app.route("/api/v1/userLogin", methods=["POST"])
-def user_login(): return login_core(request.get_json(silent=True) or {}, False)
+def user_login(): return login_core(_login_request_body(), False)
 
 @app.route("/api/v1/userLoginExternal", methods=["POST"])
 def user_login_external():
@@ -1098,7 +1098,7 @@ def debug_photon_auth():
 
 @app.route("/api/v1/userConnect", methods=["POST"])
 def user_connect():
-    data = request.get_json(silent=True) or {}; p = bearer()
+    data = _login_request_body(); p = bearer()
     if p:
         row = db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
         if row: return jsonify(auth_response(row, p.get("deviceId") or data.get("deviceId") or ""))

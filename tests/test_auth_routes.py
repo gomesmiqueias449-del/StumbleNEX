@@ -197,6 +197,22 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["deviceId"], "test-device-form-001")
 
+    def test_user_login_accepts_form_and_raw_json_pascal_case_identity(self):
+        form = self.client.post(
+            "/api/v1/userLogin",
+            data={"Provider": "Device", "DeviceID": "test-user-login-form-001"},
+        )
+        self.assertEqual(form.status_code, 200)
+        self.assertEqual(form.get_json()["deviceId"], "test-user-login-form-001")
+
+        raw_json = self.client.post(
+            "/api/v1/userLogin",
+            data=b'{"Provider":"Device","DeviceID":"test-user-login-raw-001"}',
+            content_type="text/plain",
+        )
+        self.assertEqual(raw_json.status_code, 200)
+        self.assertEqual(raw_json.get_json()["deviceId"], "test-user-login-raw-001")
+
     def test_admin_regions_lists_available_photon_regions(self):
         response = self.client.get("/admin/api/regions")
         self.assertEqual(response.status_code, 200)

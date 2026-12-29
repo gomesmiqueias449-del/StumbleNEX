@@ -57,11 +57,22 @@ class ServiceIsolationTests(unittest.TestCase):
             rules = {rule.rule for rule in login_app.url_map.iter_rules()}
             for path in PHOTON_PATHS + WHEEL_PATHS:
                 self.assertIn(path, rules)
+            self.assertIn("/api/v1/userReport", rules)
+            self.assertIn("/api/v2/tournamentPartyCreateInvite", rules)
             self.assertNotEqual(client.post("/photon/auth", json={}).status_code, 404)
             # Sem autenticacao a roleta responde 401 estruturado, nao 404.
             self.assertEqual(client.post("/economy/purchaseluckyspinwheel", json={}).status_code, 401)
+            account = client.post("/api/v1/userLogin",
+                                  json={"Provider": "Device", "DeviceID": "isolation-revs-report-001"})
+            self.assertEqual(account.status_code, 200)
+            report = client.post("/api/v1/userReport", json={}, headers={
+                "Authorization": f"Bearer {account.get_json()['accessToken']}"})
+            self.assertEqual(report.status_code, 200)
             # Torneios sao encaminhados a Backbone (sem teste de rede: 404 local).
             self.assertEqual(client.post("/api/v2/tournamentGetList", json={}).status_code, 404)
+            party_proxy = client.post("/api/v2/tournamentPartyCreateInvite", json={})
+            self.assertEqual(party_proxy.status_code, 404)
+            self.assertEqual(party_proxy.get_json()["errorReference"], "login_only")
             self.assertEqual(client.get("/admin/api/tournaments").status_code, 404)
         finally:
             backend.LOGIN_ONLY, backend.BACKBONE_ONLY = original
