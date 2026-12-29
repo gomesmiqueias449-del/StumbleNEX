@@ -804,11 +804,32 @@ def user_get():
 def change_nick():
     p, e = require_auth()
     if e: return e
-    d = request.get_json(silent=True) or {}; nick = (d.get("nickName") or d.get("nick") or "").strip()
+    d = request.get_json(silent=True) or {}
+    # O cliente (BackboneHttpClient.UserChangeNick) manda
+    # {nickName, preferredNickHash}; outras versoes mandam {nick} ou
+    # {NickName}/{Nick}. Aceitar todos, sem recusar por capitalizacao.
+    nick = (d.get("nickName") or d.get("nick") or d.get("NickName") or d.get("Nick")
+            or d.get("newNickName") or d.get("newNick") or "").strip()
     if not nick: return err(400, "User nickname cannot be null or empty. Please enter valid nickname.", "invalid_nick", 400)
+    # O hash vai no campo que o cliente enviou: se ele mandou um
+    # preferredNickHash, o jogo passa a se identificar por ele (Photon).
+    # Sem hash valido, usa o hash calculado do novo nome.
+    try:
+        pref_hash = int(d.get("preferredNickHash") or d.get("PreferredNickHash") or 0)
+    except (TypeError, ValueError):
+        pref_hash = 0
     db().execute("UPDATE users SET nick=?, nick_hash=? WHERE id=?",
-                 (nick, int(d.get("preferredNickHash") or nick_hash(nick)), p["sub"])); db().commit()
-    return jsonify(public_user(db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()))
+                 (nick, pref_hash or nick_hash(nick), p["sub"])); db().commit()
+    row = db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
+    if not row: return err(404, "User not found.", "user_not_found", 404)
+    # Responder com o MESMO formato completo do userGet (inclui
+    # lastSynch/quests/tiles/layouts/BattlePass). So o public_user cru
+    # fazia a tela de perfil nao atualizar o nome na hora, mesmo com o
+    # banco ja gravado.
+    out = public_user(row)
+    out.update({"lastUpdate": d.get("lastUpdate"), "lastSynch": now_iso(), "quests": [], "tiles": [], "layouts": [],
+                "BattlePass": battle_pass_for_user(row["id"]), "battlePass": battle_pass_for_user(row["id"])})
+    return jsonify(out)
 
 @app.route("/api/v1/userReport", methods=["POST"])
 def user_report():

@@ -104,6 +104,37 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("POST /api/v1/userLoginExternal", response.get_json()["routes"])
 
+    def test_user_change_nick_updates_and_matches_user_get_shape(self):
+        # Troca de nome: o cliente manda {nickName, preferredNickHash} e
+        # espera o perfil completo de volta (mesmo formato do userGet).
+        # So o public_user cru fazia a tela nao atualizar o nome.
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-nick-001",
+                  "nickName": "Nome Antigo"})
+        self.assertEqual(login.status_code, 200)
+        headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
+        changed = self.client.post(
+            "/api/v1/userChangeNick",
+            json={"nickName": "Nome Novo", "preferredNickHash": 424242},
+            headers=headers)
+        self.assertEqual(changed.status_code, 200)
+        payload = changed.get_json()
+        self.assertEqual(payload["nick"], "Nome Novo")
+        self.assertEqual(payload["nickName"], "Nome Novo")
+        self.assertEqual(payload["nickNameHash"], 424242)
+        self.assertIn("lastSynch", payload)
+        self.assertIn("BattlePass", payload)
+        # Aceita tambem o formato alternativo {nick}.
+        changed2 = self.client.post(
+            "/api/v1/userChangeNick", json={"nick": "Nome Final"}, headers=headers)
+        self.assertEqual(changed2.status_code, 200)
+        self.assertEqual(changed2.get_json()["nickName"], "Nome Final")
+        # Persiste: userGet reflete o nome novo.
+        after = self.client.post("/api/v1/userGet", json={}, headers=headers)
+        self.assertEqual(after.status_code, 200)
+        self.assertEqual(after.get_json()["nick"], "Nome Final")
+
     def test_legacy_photon_jwt_passes_local_validator(self):
         response = self.client.post("/user/login", json={"DeviceId": "test-device-photon-001"})
         self.assertEqual(response.status_code, 200)
