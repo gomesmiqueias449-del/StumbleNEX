@@ -18,7 +18,8 @@ class ClassicAutoSeedTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="classic-seed-case-")
         self.addCleanup(tmp.cleanup)
         with patch.object(backend, "DB", os.path.join(tmp.name, "test.db")), \
-             patch.object(backend, "LOGIN_ONLY", False):
+             patch.object(backend, "LOGIN_ONLY", False), \
+             patch.object(backend, "ADMIN_PASSWORD", "test-admin-password"):
             backend.init_db()
             with backend.app.app_context():
                 conn = backend.db()
@@ -27,7 +28,9 @@ class ClassicAutoSeedTests(unittest.TestCase):
                         "INSERT INTO tournaments(name,type,status,data,created_at) VALUES (?,?,?,?,?)",
                         row)
                 conn.commit()
-            response = backend.app.test_client().get("/painel")
+            client = backend.app.test_client()
+            client.post("/painel/login", data={"password": "test-admin-password"}, base_url="https://localhost")
+            response = client.get("/painel", base_url="https://localhost")
             self.assertEqual(response.status_code, 200)
             with backend.app.app_context():
                 rows = backend.db().execute(

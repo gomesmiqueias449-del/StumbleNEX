@@ -18,8 +18,11 @@ import app as backend  # noqa: E402
 class AuthRouteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        backend.app.config.update(TESTING=True)
+        backend.app.config.update(TESTING=True, SESSION_COOKIE_SECURE=False)
+        backend.ADMIN_PASSWORD = "test-admin-password"
         cls.client = backend.app.test_client()
+        with cls.client.session_transaction() as panel_session:
+            panel_session["panel_admin"] = True
 
     def setUp(self):
         self._role = (backend.LOGIN_ONLY, backend.BACKBONE_ONLY)
@@ -221,6 +224,15 @@ class AuthRouteTests(unittest.TestCase):
         for control in ("/admin/api/regions", "id=\"region\"", "id=\"imageUrl\"",
                         "id=\"gems\"", "id=\"startAt\"", "Publicar torneio clássico na Backbone"):
             self.assertIn(control, html)
+
+    def test_panel_and_admin_api_require_login(self):
+        anonymous = backend.app.test_client()
+        self.assertEqual(anonymous.get("/painel").status_code, 302)
+        self.assertEqual(anonymous.get("/admin/api/tournaments").status_code, 401)
+        self.assertEqual(anonymous.post("/painel/login", data={"password": "wrong"}).status_code, 200)
+        logged_in = anonymous.post("/painel/login", data={"password": "test-admin-password"})
+        self.assertEqual(logged_in.status_code, 302)
+        self.assertEqual(anonymous.get("/painel").status_code, 200)
 
     def test_admin_create_accepts_fourteen_rounds_and_end_time(self):
         response = self.client.post(

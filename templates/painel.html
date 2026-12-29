@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StumbleNexbackb · Painel</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <div><b>StumbleNexbackb</b><small>Backbone · Painel administrativo</small></div>
+  <form method="post" action="{{ url_for('panel_logout') }}"><button class="secondary" type="submit">Sair</button></form>
+</header>
+<main>
+  <div id="notice" class="notice" hidden></div>
+  <section class="card">
+    <h2>Estado da Backbone</h2>
+    <strong id="stats">Carregando…</strong>
+    <p class="hint">Este painel publica e administra torneios na mesma Backbone usada pelo jogo.</p>
+  </section>
+  <section class="card">
+    <h2>Criar torneio clássico</h2>
+    <form id="create-form" class="create">
+      <label>Nome do torneio<input id="name" maxlength="80" value="Torneio Clássico" required></label>
+      <label>Rounds<input id="rounds" type="number" min="1" max="14" value="5" required></label>
+      <label>Região<select id="region" required><option value="SA">Carregando regiões…</option></select></label>
+      <label>Data e horário de início<input id="startAt" type="datetime-local" required></label>
+      <label>Prêmio do 1º lugar (gemas)<input id="gems" type="number" min="0" max="2000000000" value="0"></label>
+      <label>Imagem do torneio<input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      <label class="wide">Ou URL pública da imagem<input id="imageUrl" type="url" placeholder="https://…"></label>
+      <img id="preview" alt="Prévia da imagem do torneio" hidden>
+      <p class="hint wide">Preset clássico usa os mapas reais configurados na Backbone. A imagem enviada fica no armazenamento local do serviço; no plano atual do Render, arquivos locais podem não sobreviver a reinicializações.</p>
+      <button id="publish" class="wide" type="submit">Publicar torneio clássico na Backbone</button>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Mapas do preset clássico <span class="badge" id="map-count">—</span></h2>
+    <div id="maps" class="map-list"></div>
+  </section>
+  <section class="card">
+    <h2>Torneios cadastrados</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Região</th><th>Início</th><th>Prêmio</th><th>Inscritos</th><th>Ações</th></tr></thead>
+      <tbody id="tournaments"><tr><td colspan="8">Carregando…</td></tr></tbody>
+    </table></div>
+  </section>
+  <p class="footer-note">Backbone: <a href="/health" target="_blank" rel="noreferrer">verificar serviço</a></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function showNotice(message, error=false) { const n=$('notice'); n.textContent=message; n.className=error?'notice error':'notice'; n.hidden=false; }
+async function api(path, options={}) {
+  const response = await fetch(path, {credentials:'same-origin', ...options});
+  if (response.status === 401) { location.href='/painel/login'; throw new Error('Sessão encerrada.'); }
+  const data = await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.errorMessage || data.error || `Falha HTTP ${response.status}`);
+  return data;
+}
+function localNow() { const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); $('startAt').value=d.toISOString().slice(0,16); }
+function idOf(t) { return Number(t.id ?? t.Id ?? t.ID); }
+function nameOf(t) { return t.name ?? t.Name ?? 'Torneio'; }
+function statusOf(t) { return ({0:'Agendado',1:'Convite aberto',2:'Inscrição fechada',3:'Finalizado',4:'Cancelado',5:'Em andamento'})[Number(t.status)] ?? String(t.status ?? '—'); }
+function regionOf(t) { const d=t.data||t.tournamentData||{}; const s=d.setting||d.Setting||{}; return s.RegionServer||s.regionServer||t.RegionServer||'—'; }
+function gemsOf(t) { const d=t.data||t.tournamentData||{}; const p=d.prizeSetting||d.PrizeSetting||{}; const rewards=p.reward||p.Reward||[]; const items=(rewards[0]||{}).items||[]; const g=items.find(x=>String(x.typeInfo||x.TypeInfo||'').toLowerCase()==='gems'); return g?(g.max??g.Max??0):0; }
+function dateOf(t) { return t.time || t.Time || t.startAt || '—'; }
+async function load() {
+  const [stats, maps, regions, list] = await Promise.all([
+    api('/admin/api/stats'), api('/admin/api/maps'), api("/admin/api/regions"), api('/admin/api/tournaments')
+  ]);
+  $('stats').textContent=`${stats.users} usuários · ${stats.tournaments} torneios · ${stats.maps} mapas · ${stats.signups} inscritos`;
+  $('map-count').textContent=`${maps.total ?? (maps.maps||[]).length} mapas`;
+  $('maps').innerHTML=(maps.maps||[]).map(x=>`<span class="badge">${esc(x)}</span>`).join('');
+  const select=$('region');
+  select.innerHTML=(regions.regions||[]).map(x=>`<option value="${esc(x.code)}">${esc(x.name)} (${esc(x.code)})</option>`).join('');
+  if (regions.default) select.value=regions.default;
+  const items=list.tournaments||[];
+  $('tournaments').innerHTML=items.map(t=>{
+    const id=idOf(t), status=Number(t.status);
+    const button=status===5?'<button class="secondary" onclick="setStatus('+id+',4)">Cancelar</button>':'<button class="secondary" onclick="setStatus('+id+',5)">Ativar</button>';
+    return `<tr><td>${esc(id)}</td><td>${esc(nameOf(t))}</td><td><span class="badge">${esc(statusOf(t))}</span></td><td>${esc(regionOf(t))}</td><td>${esc(dateOf(t))}</td><td>${esc(gemsOf(t))}</td><td>${esc(t.currentInvites??t.CurrentInvites??0)}</td><td><div class="actions">${button}<button class="danger" onclick="deleteTournament(${id})">Excluir</button></div></td></tr>`;
+  }).join('') || '<tr><td colspan="8">Nenhum torneio cadastrado.</td></tr>';
+}
+async function setStatus(id,status) {
+  try { await api(`/admin/api/tournaments/${id}/status`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})}); showNotice('Status do torneio atualizado.'); await load(); }
+  catch(e) { showNotice(e.message,true); }
+}
+async function deleteTournament(id) {
+  if (!confirm(`Excluir o torneio ${id}? Essa ação também remove inscrições e partidas relacionadas.`)) return;
+  try { await api(`/admin/api/tournaments/${id}`,{method:'DELETE'}); showNotice('Torneio excluído.'); await load(); }
+  catch(e) { showNotice(e.message,true); }
+}
+$('imageUrl').addEventListener('input',()=>{const url=$('imageUrl').value.trim(), img=$('preview'); img.hidden=!url; if(url) img.src=url;});
+$('imageFile').addEventListener('change',()=>{const file=$('imageFile').files[0],img=$('preview'); if(file){img.src=URL.createObjectURL(file);img.hidden=false;}});
+$('create-form').addEventListener('submit',async(event)=>{
+  event.preventDefault(); const button=$('publish'); button.disabled=true; button.textContent='Publicando…';
+  try {
+    let imageUrl=$('imageUrl').value.trim();
+    const file=$('imageFile').files[0];
+    if(file){const fd=new FormData();fd.append('image',file);const uploaded=await api('/admin/api/upload',{method:'POST',body:fd});imageUrl=uploaded.url;}
+    const payload={preset:'classico',name:$('name').value.trim(),rounds:Number($('rounds').value),region:$('region').value,startAt:new Date($('startAt').value).toISOString(),gems:Number($('gems').value||0),imageUrl};
+    const result=await api('/admin/api/tournaments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    showNotice(`Torneio publicado na Backbone. ID ${result.tournament.id}.`); await load();
+  } catch(e) { showNotice(e.message,true); }
+  finally { button.disabled=false; button.textContent='Publicar torneio clássico na Backbone'; }
+});
+localNow(); load().catch(e=>showNotice(e.message,true));
+</script>
+</body>
+</html>

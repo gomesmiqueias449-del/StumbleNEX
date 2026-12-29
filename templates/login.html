@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StumbleNexbackb · Entrar</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="login">
+    <h1>StumbleNexbackb</h1>
+    <p class="hint">Painel administrativo da Backbone</p>
+    {% with messages = get_flashed_messages() %}
+      {% for message in messages %}<div class="notice error">{{ message }}</div>{% endfor %}
+    {% endwith %}
+    <form method="post" action="{{ url_for('panel_login') }}">
+      <label for="password">Senha de administrador</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+      <button type="submit">Entrar</button>
+    </form>
+  </main>
+</body>
+</html>

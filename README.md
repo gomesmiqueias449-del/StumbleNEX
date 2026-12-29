@@ -1,7 +1,7 @@
-# Backend FINAL — login + Backbone (sem ADMIN_TOKEN)
+# StumbleNexbackb — Backbone + painel administrativo
 
 Login com as mesmas rotas do APK + Backbone de torneio com as mesmas rotas do APK.
-**Sem ADMIN_TOKEN:** painel e criação/edição de torneio liberados (nenhum token exigido).
+O painel administrativo usa senha `ADMIN_PASSWORD` e as APIs aceitam a sessão do painel ou `ADMIN_API_TOKEN`.
 
 ## Login (mesmas rotas do APK)
 `POST /api/v1/ping | userLogin | userLoginExternal | userConnect | refreshAccessToken | userGet | userChangeNick | userReport`
@@ -12,16 +12,19 @@ Login com as mesmas rotas do APK + Backbone de torneio com as mesmas rotas do AP
 `POST /api/v1/tournamentGetScores | tournamentGetMatches | tournamentGetMatchesByIds | tournamentMatchGetGameSessions | tournamentSignup | tournamentProcessInvite | tournamentPartyAcceptInvite | tournamentPartyCreateCode | tournamentPartyJoinByCode | tournamentPartyRemoveUser`
 `POST /api/v1/gameSessionCreate | gameSessionSetResult`
 
-## Painel (sem token)
-`GET /painel/` → publicar/atualizar o Torneio Clássico na Backbone com todos os 36 mapas,
+## Painel (com login)
+`GET /painel/` → painel; login administrativo em `/painel/login`; sair por `/painel/logout`.
+Publicar/atualizar o Torneio Clássico na Backbone com todos os 36 mapas,
 região Photon disponível, URL pública da imagem, quantidade de gemas no prêmio do 1º lugar
 e data/hora de início. Por padrão, começa imediatamente na região SA; ao escolher um horário futuro,
 fica agendado e passa a Running na primeira consulta após o horário. O jogo mostra torneios apenas
 para jogadores da região escolhida. O prêmio é metadado entregue ao jogo; o backend ainda não credita
 gemas automaticamente.
-API: `GET/POST /admin/api/tournaments`, `POST /admin/api/tournaments/<id>/status`,
+API autenticada: `GET/POST /admin/api/tournaments`, `POST /admin/api/tournaments/<id>/status`,
 `DELETE /admin/api/tournaments/<id>`, `GET /admin/api/stats`, `GET /admin/api/maps`,
-`GET /admin/api/regions` (liberadas).
+`GET /admin/api/regions`, `POST /admin/api/upload`.
+
+Configure `ADMIN_PASSWORD` no Render para ativar o login. `ADMIN_API_TOKEN` é opcional para integrações fora do painel.
 
 ## Rodar
 ```bash

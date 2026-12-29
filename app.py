@@ -14,22 +14,24 @@ Rotas do jogo (Bearer):
   POST /api/v1/gameSessionCreate | gameSessionSetResult   (mapas/sessão)
   GET  /oauth2/auth  (Porter/Scopely PKCE)
 
-Painel (SEM token — liberado):
-  GET  /painel/                     -> HTML do painel
+Painel administrativo (ADMIN_PASSWORD / sessão):
+  GET  /painel/                     -> novo painel após login
+  GET/POST /painel/login            -> autenticação administrativa
   GET  /admin/api/tournaments       -> lista
   POST /admin/api/tournaments       -> cria torneio (presets: classico = todos os mapas)
   POST /admin/api/tournaments/<id>/status  -> muda status (abre/encerra)
   DELETE /admin/api/tournaments/<id>
   GET  /admin/api/stats | /admin/api/maps
 
-Uso: PORT=8000 python3 app.py   # sem ADMIN_TOKEN
+Uso: PORT=8000 python3 app.py   # configure ADMIN_PASSWORD no ambiente
 """
 import base64, hashlib, hmac, json, os, re, secrets, sqlite3, sys, time, uuid, string
 from datetime import datetime, timezone, timedelta
-from flask import Flask, request, jsonify, g, Response
+from flask import Flask, request, jsonify, g, Response, session, redirect, url_for, render_template, flash
 from urllib.parse import urlparse
 from urllib.request import Request as UrlRequest, urlopen
 from urllib.error import HTTPError, URLError
+from werkzeug.utils import secure_filename
 
 import wheel
 import match
@@ -50,6 +52,8 @@ LOGIN_URL = (os.environ.get("LOGIN_URL") or
              "https://stumble-past-login.onrender.com").rstrip("/")
 DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
 SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+ADMIN_API_TOKEN = os.environ.get("ADMIN_API_TOKEN", "")
 # Segredo do PhotonJwt (HS256). No Render, defina PHOTON_JWT_SECRET (ou LEAGUE_SALT).
 # O JWT precisa ser aceito pela validação customizada do Photon (VerifyPhoton):
 # payload {stumbleId, deviceId, username}, issuer StumbleLeaguePhoton, 30 dias.
@@ -69,6 +73,12 @@ ACCESS_TTL = int(os.environ.get("ACCESS_TTL_SECONDS", "3600"))
 REFRESH_TTL = int(os.environ.get("REFRESH_TTL_SECONDS", "2592000"))
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("PANEL_SESSION_SECRET") or SECRET
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("PANEL_COOKIE_SECURE", "true").lower() not in {"0", "false", "no"},
+)
 REVS_LOGIN_ONLY = os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1", "true", "yes"}
 
 # Shared.json servido por esta backend (o jogo busca via hook da lib).
@@ -381,10 +391,35 @@ def require_auth():
     return (p, None) if p else (None, err(401, "Invalid or expired access token.", "invalid_access_token", 401))
 
 def is_admin():
-    return True  # SEM ADMIN_TOKEN: painel/criação de torneio liberados
+    if session.get("panel_admin"):
+        return True
+    if not ADMIN_API_TOKEN:
+        return False
+    token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    return bool(token) and secrets.compare_digest(token, ADMIN_API_TOKEN)
 
 def require_admin():
-    return None  # sem token
+    if not is_admin():
+        return err(401, "É necessário entrar no painel.", "admin_unauthorized", 401)
+    return None
+
+@app.route("/painel/login", methods=["GET", "POST"])
+def panel_login():
+    if request.method == "POST":
+        if not ADMIN_PASSWORD:
+            flash("O login administrativo ainda não foi configurado no Render.")
+        elif secrets.compare_digest(request.form.get("password", ""), ADMIN_PASSWORD):
+            session.clear()
+            session["panel_admin"] = True
+            return redirect(url_for("panel"))
+        else:
+            flash("Senha incorreta.")
+    return render_template("login.html")
+
+@app.post("/painel/logout")
+def panel_logout():
+    session.clear()
+    return redirect(url_for("panel_login"))
 
 # ---------------------------------------------------------------- login (mesmas rotas)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -1757,75 +1792,36 @@ def admin_regions():
     regions = photon_region_options()
     return jsonify({"regions": regions, "default": "SA" if any(r["code"] == "SA" for r in regions) else (regions[0]["code"] if regions else "")})
 
-PANEL_HTML = r"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>StumbleNexbackb — Painel Backbone</title>
-<style>
-:root{color-scheme:dark}body{font-family:system-ui;background:#0f1226;color:#e8eaf6;margin:0;padding:24px;max-width:1200px;margin-inline:auto}
-.card{background:#1b1f3a;border:1px solid #2a2f55;border-radius:14px;padding:20px;margin-bottom:18px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.field{display:flex;flex-direction:column;gap:6px}
-input,select,button{box-sizing:border-box;width:100%;padding:10px;border-radius:8px;border:1px solid #39406e;background:#12152c;color:#fff}
-button{background:#5b6cff;cursor:pointer;font-weight:650}button.danger{background:#c0392b}.note{color:#bac1e8;font-size:13px;line-height:1.45}
-table{width:100%;border-collapse:collapse;overflow:auto}td,th{padding:9px;border-bottom:1px solid #2a2f55;text-align:left;vertical-align:middle}
-.badge{padding:3px 8px;border-radius:99px;background:#39406e;font-size:12px;white-space:nowrap}code{background:#12152c;padding:2px 6px;border-radius:6px}
-#preview{display:none;max-width:260px;max-height:120px;object-fit:cover;border-radius:8px;margin-top:8px}.actions{display:flex;gap:6px}.actions button{width:auto;white-space:nowrap}
-@media(max-width:650px){body{padding:12px}.table-wrap{overflow-x:auto}table{min-width:820px}}
-</style></head><body>
-<h1>StumbleNexbackb — Painel da Backbone</h1>
-<div class="card"><strong id="stats"></strong><p class="note">O botão publica o torneio nesta Backbone; ele aparece ao jogo em <code>tournamentGetList</code>.</p></div>
-<div class="card"><h2>Publicar torneio clássico</h2>
-<div class="grid">
-  <label class="field">Nome <input id="name" value="Torneio Clássico" maxlength="80"></label>
-  <label class="field">Rounds <input id="rounds" type="number" min="1" max="10" value="5"></label>
-  <label class="field">Região Photon <select id="region"><option value="SA">Carregando regiões…</option></select></label>
-  <label class="field">Horário de início <input id="startAt" type="datetime-local" required></label>
-  <label class="field">Prêmio para o 1º lugar (gemas) <input id="gems" type="number" min="0" max="2000000000" value="0"></label>
-  <label class="field">Imagem/banner — URL pública <input id="imageUrl" type="url" placeholder="https://.../torneio.png"></label>
-</div>
-<img id="preview" alt="Prévia da imagem do torneio">
-<p class="note">Por padrão, o torneio inicia imediatamente na região SA. Para agendar, escolha um horário futuro; o jogo mostra o torneio apenas para jogadores na região selecionada. Use um link público HTTP/HTTPS para a imagem. O valor de gemas é publicado como prêmio no payload; este backend não credita gemas automaticamente ao vencedor.</p>
-<button id="publish" onclick="createT()">Publicar torneio clássico na Backbone</button>
-<p class="note">Preset clássico: todos os <span id="nmaps"></span> mapas, <code>excludeLevelIds</code> vazio.</p><div id="maps"></div></div>
-<div class="card"><h2>Torneios publicados</h2><div class="table-wrap"><table><thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Região</th><th>Início</th><th>Prêmio</th><th>Inscritos</th><th>Ações</th></tr></thead><tbody id="list"></tbody></table></div></div>
-<script>
-const H=()=>({'Content-Type':'application/json'});
-const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function localNow(){const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());document.getElementById('startAt').value=d.toISOString().slice(0,16);}
-function regionOf(t){const d=t.data||t.tournamentData||{};const s=d.setting||{};return s.RegionServer||s.regionServer||'—';}
-function gemOf(t){const d=t.data||t.tournamentData||{};const r=((((d.prizeSetting||{}).reward)||[])[0]||{}).items||[];const g=r.find(x=>String(x.typeInfo||'').toLowerCase()==='gems');return g?g.max:0;}
-function statusOf(t){return ({0:'Agendado',1:'Convite aberto',2:'Inscrição fechada',3:'Finalizado',4:'Cancelado',5:'Running'})[t.status]||String(t.status);}
-async function loadRegions(){const r=await fetch('/admin/api/regions').then(x=>x.json()).catch(()=>({regions:[]}));const sel=document.getElementById('region');sel.innerHTML=(r.regions||[]).map(x=>`<option value="${esc(x.code)}">${esc(x.name)} (${esc(x.code)})</option>`).join('')||'<option value="SA">América do Sul (SA)</option>';if(r.default)sel.value=r.default;}
-function previewImage(){const url=document.getElementById('imageUrl').value.trim(),img=document.getElementById('preview');img.style.display=url?'block':'none';if(url)img.src=url;else img.removeAttribute('src');}
-async function load(){
-  const s=await fetch('/admin/api/stats',{headers:H()}).then(x=>x.json()).catch(()=>({}));
-  document.getElementById('stats').textContent=s.users!==undefined?`${s.users} usuários · ${s.tournaments} torneios · ${s.maps} mapas`:'';
-  document.getElementById('nmaps').textContent=s.maps||'';
-  const m=await fetch('/admin/api/maps',{headers:H()}).then(x=>x.json()).catch(()=>({maps:[]}));
-  document.getElementById('maps').innerHTML=(m.maps||[]).map(x=>`<span class="badge">${esc(x)}</span>`).join(' ');
-  const d=await fetch('/admin/api/tournaments',{headers:H()}).then(x=>x.json()).catch(()=>({tournaments:[]}));
-  document.getElementById('list').innerHTML=(d.tournaments||[]).map(t=>`<tr><td>${esc(t.id)}</td><td>${esc(t.name)}</td><td><span class="badge">${esc(statusOf(t))}</span></td><td>${esc(regionOf(t))}</td><td>${esc(t.time||'—')}</td><td>${esc(gemOf(t))}</td><td>${esc(t.currentInvites||0)}</td><td><div class="actions"><button onclick="setStatus(${Number(t.id)},5)">Abrir</button><button onclick="setStatus(${Number(t.id)},3)">Encerrar</button><button class="danger" onclick="del(${Number(t.id)})">Excluir</button></div></td></tr>`).join('')||'<tr><td colspan="8">Nenhum torneio ainda.</td></tr>';
-}
-async function createT(){
-  const start=document.getElementById('startAt').value;
-  if(!start){alert('Escolha o horário de início.');return;}
-  const button=document.getElementById('publish');button.disabled=true;button.textContent='Publicando…';
-  try{
-    const payload={preset:'classico',name:document.getElementById('name').value,rounds:Number(document.getElementById('rounds').value),region:document.getElementById('region').value,startAt:new Date(start).toISOString(),gems:Number(document.getElementById('gems').value||0),imageUrl:document.getElementById('imageUrl').value.trim()};
-    const response=await fetch('/admin/api/tournaments',{method:'POST',headers:H(),body:JSON.stringify(payload)});const r=await response.json();
-    if(!response.ok||!r.ok)throw new Error(r.errorMessage||r.error||'Falha ao publicar torneio.');
-    alert(`Torneio publicado na Backbone. ID ${r.tournament.id}. Região ${payload.region}.`);await load();
-  }catch(e){alert('Não foi possível publicar: '+e.message);}finally{button.disabled=false;button.textContent='Publicar torneio clássico na Backbone';}
-}
-async function setStatus(id,st){await fetch(`/admin/api/tournaments/${id}/status`,{method:'POST',headers:H(),body:JSON.stringify({status:st})});load();}
-async function del(id){if(confirm('Excluir torneio '+id+'?')){await fetch(`/admin/api/tournaments/${id}`,{method:'DELETE',headers:H()});load();}}
-document.getElementById('imageUrl').addEventListener('input',previewImage);localNow();loadRegions();load();
-</script></body></html>"""
+@app.post("/admin/api/upload")
+def admin_upload():
+    e = require_admin()
+    if e: return e
+    image = request.files.get("image")
+    if not image or not image.filename:
+        return err(400, "Selecione uma imagem.", "invalid_image", 400)
+    safe_name = secure_filename(image.filename)
+    ext = safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else ""
+    if ext not in {"png", "jpg", "jpeg", "webp"}:
+        return err(400, "Use uma imagem PNG, JPG ou WEBP.", "invalid_image", 400)
+    contents = image.read(5 * 1024 * 1024 + 1)
+    if len(contents) > 5 * 1024 * 1024:
+        return err(413, "A imagem deve ter no máximo 5 MB.", "image_too_large", 413)
+    filename = f"tournament_{secrets.token_hex(8)}.{ext}"
+    upload_dir = os.path.join(os.path.dirname(__file__), "static", "uploads")
+    os.makedirs(upload_dir, exist_ok=True)
+    with open(os.path.join(upload_dir, filename), "wb") as saved:
+        saved.write(contents)
+    image_url = request.url_root.rstrip("/") + url_for("static", filename=f"uploads/{filename}")
+    return jsonify({"ok": True, "url": image_url})
 
 @app.route("/painel/", methods=["GET"])
 @app.route("/painel", methods=["GET"])
 def panel():
+    if not session.get("panel_admin"):
+        return redirect(url_for("panel_login"))
     if not LOGIN_ONLY:
         seed_tournament()
-    return Response(PANEL_HTML, mimetype="text/html")
+    return render_template("painel.html")
 
 @app.route("/health", methods=["GET"])
 def health():
