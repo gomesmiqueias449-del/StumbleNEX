@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 _TEST_DB = tempfile.NamedTemporaryFile(prefix="classic-seed-tests-", suffix=".db", delete=False)
@@ -34,8 +35,9 @@ class ClassicAutoSeedTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             with backend.app.app_context():
                 rows = backend.db().execute(
-                    "SELECT name,status,data FROM tournaments ORDER BY id").fetchall()
-                return [(r["name"], r["status"], json.loads(r["data"])) for r in rows]
+                    "SELECT name,status,data,time,invitation_opens,invitation_closes,registration_opens FROM tournaments ORDER BY id").fetchall()
+                return [(r["name"], r["status"], json.loads(r["data"]), r["time"],
+                         r["invitation_opens"], r["invitation_closes"], r["registration_opens"]) for r in rows]
 
     def test_panel_creates_classic_when_only_other_tournaments_exist(self):
         rows = self._panel_with_db([
@@ -43,15 +45,25 @@ class ClassicAutoSeedTests(unittest.TestCase):
         ])
         self.assertEqual([row[0] for row in rows], ["Torneio de Teste", "Torneio Clássico"])
         self.assertEqual(rows[0][2], {"marker": "preserve"})
-        self.assertEqual(rows[1][1], 5)
+        self.assertEqual(rows[1][1], 0)
         self.assertEqual(len(rows[1][2]["maps"]), len(backend.ALL_MAPS))
 
     def test_seed_payload_has_exact_backbone_regional_requirement_contract(self):
         rows = self._panel_with_db([])
         self.assertEqual(len(rows), 1)
         data = rows[0][2]
+        self.assertEqual(rows[0][1], 0)
         self.assertEqual(data["setting"]["RegionServer"], "SA")
         self.assertEqual(data["setting"]["RegionCluster"], "SA")
+        start = datetime.fromisoformat(rows[0][3].replace("Z", "+00:00"))
+        opens = datetime.fromisoformat(rows[0][4].replace("Z", "+00:00"))
+        closes = datetime.fromisoformat(rows[0][5].replace("Z", "+00:00"))
+        registration = datetime.fromisoformat(rows[0][6].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(data["endAt"].replace("Z", "+00:00"))
+        self.assertLessEqual(opens, start - timedelta(minutes=59))
+        self.assertEqual(opens, registration)
+        self.assertEqual(closes, start + timedelta(hours=24))
+        self.assertEqual(end, closes)
 
         requirements = data["tournament-data"]["invitation-setting"]["requirements"]
         self.assertEqual(requirements["@min-rank"], 0)

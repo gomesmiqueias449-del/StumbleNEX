@@ -1888,11 +1888,17 @@ def seed_tournament():
             if existing:
                 conn.commit()
                 return
-            data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5)
-            start = now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
+            now_dt = datetime.now(timezone.utc)
+            start_dt = now_dt + timedelta(hours=1)
+            end_dt = start_dt + timedelta(hours=24)
+            data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5, start_at=start_dt)
+            data["endAt"] = now_iso(end_dt)
+            start = now_iso(start_dt)
+            opens = now_iso(now_dt)
+            closes = now_iso(end_dt)
             conn.execute(
                 "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("Torneio Clássico", 0, 5, json.dumps(data), start, start, start, start, 0, 1, 1, 5, 1, 1, now_iso()))
+                ("Torneio Clássico", 0, 0, json.dumps(data), start, opens, closes, opens, 0, 1, 1, 5, 1, 1, now_iso()))
             conn.commit()
     except Exception:
         app.logger.exception("Falha ao garantir Torneio Clássico na Backbone")
