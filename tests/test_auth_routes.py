@@ -68,8 +68,14 @@ class AuthRouteTests(unittest.TestCase):
         token = login.get_json()["AccessToken"]
         user = self.client.post("/api/v1/userGet", json={"AccessToken": token})
         self.assertEqual(user.status_code, 200)
+        nested_user = self.client.post(
+            "/api/v1/userGet", json={"LoginResult": {"AccessToken": token}})
+        self.assertEqual(nested_user.status_code, 200)
         listing = self.client.post("/api/v2/tournamentGetList", json={"accessToken": token})
         self.assertEqual(listing.status_code, 200)
+        nested_listing = self.client.post(
+            "/api/v2/tournamentGetList", json={"Data": {"UserAccessToken": token}})
+        self.assertEqual(nested_listing.status_code, 200)
 
     def test_invalid_access_token_in_json_does_not_bypass_auth(self):
         response = self.client.post(
@@ -96,6 +102,19 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(refreshed.status_code, 200)
         self.assertTrue(refreshed.get_json()["AccessToken"])
         self.assertTrue(refreshed.get_json()["RefreshToken"])
+
+    def test_refresh_accepts_form_encoded_pascal_case_fields(self):
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-refresh-form-001"},
+        )
+        payload = login.get_json()
+        refreshed = self.client.post(
+            "/api/v1/refreshAccessToken",
+            data={"RefreshToken": payload["RefreshToken"], "DeviceID": payload["deviceId"]},
+        )
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertTrue(refreshed.get_json()["AccessToken"])
 
     def test_external_login_accepts_token_only_payload(self):
         # Regressao do carregando infinito: o cliente 0.46 chamava

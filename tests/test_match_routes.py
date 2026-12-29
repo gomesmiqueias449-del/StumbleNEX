@@ -203,7 +203,8 @@ class MatchRouteTests(unittest.TestCase):
 
     def test_debug_requests_records_only_body_token_presence(self):
         secret = "json-body-secret-value"
-        response = self.client.post("/api/v1/userLoginExternal", json={"AccessToken": secret})
+        response = self.client.post(
+            "/api/v1/userLoginExternal", json={"LoginResult": {"AccessToken": secret}})
         self.assertEqual(response.status_code, 400)
         log = self.client.get("/debug/requests?limit=50").get_json()
         item = next(item for item in reversed(log["requests"])

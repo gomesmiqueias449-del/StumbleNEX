@@ -245,6 +245,24 @@ def verify_access(token):
         return p if hmac.compare_digest(p.get("sig",""), sign(p)) else None
     except Exception: return None
 
+def access_token_values(payload):
+    """Yield token-like string fields from bounded nested request JSON."""
+    pending = [payload]
+    visited = 0
+    token_keys = {"accesstoken", "useraccesstoken", "token"}
+    while pending and visited < 256:
+        current = pending.pop()
+        visited += 1
+        if isinstance(current, dict):
+            for key, value in current.items():
+                normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
+                if normalized in token_keys and isinstance(value, str) and value.strip():
+                    yield value.strip()
+                elif isinstance(value, (dict, list)):
+                    pending.append(value)
+        elif isinstance(current, list):
+            pending.extend(value for value in current if isinstance(value, (dict, list)))
+
 def make_refresh(user_id, device_id):
     raw = secrets.token_urlsafe(32)
     db().execute("INSERT INTO refresh_tokens VALUES (?,?,?,?)",
@@ -389,14 +407,11 @@ def bearer():
     # Algumas builds Unity enviam AccessToken no JSON em vez do cabeçalho.
     # Só tokens assinados e não expirados passam pelo mesmo validador; não há
     # fallback para userId/deviceId sem token nem para a lista pública.
-    payload = request.get_json(silent=True)
-    if isinstance(payload, dict):
-        for key in ("accessToken", "AccessToken", "token", "Token"):
-            value = payload.get(key)
-            if isinstance(value, str) and value:
-                p = _access_principal(value)
-                if p:
-                    return p
+    payload = _login_request_body()
+    for value in access_token_values(payload):
+        p = _access_principal(value)
+        if p:
+            return p
     return None
 
 def require_auth():
@@ -1069,10 +1084,11 @@ def user_connect():
 
 @app.route("/api/v1/refreshAccessToken", methods=["POST"])
 def refresh():
-    d = request.get_json(silent=True) or {}
-    raw = d.get("refreshToken") or d.get("RefreshToken") or ""
-    dev = str(d.get("deviceId") or d.get("DeviceId") or d.get("DeviceID")
-              or d.get("deviceID") or d.get("device_id") or "").strip()
+    d = _login_request_body()
+    raw = _login_value(d, "refreshToken") or ""
+    dev = str(_login_value(d, "deviceId") or "").strip()
+    if not isinstance(raw, str):
+        raw = ""
     if not raw or not dev:
         return err(400, "Invalid auth context. AccessToken/RefreshToken/DeviceId cannot be null or empty.", "invalid_auth_context", 400)
     row = db().execute("SELECT * FROM refresh_tokens WHERE token_hash=?",

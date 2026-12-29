@@ -33,6 +33,7 @@ o cliente nunca informa quanto ganhou.
 import hashlib
 import json
 import os
+import re
 import time
 
 import wheel
@@ -285,6 +286,25 @@ def _dedupe_key(backend, user_id, body):
 _DB_PATH = {"path": None}
 
 
+def _has_token_field(payload):
+    pending = [payload]
+    visited = 0
+    token_keys = {"accesstoken", "useraccesstoken", "token"}
+    while pending and visited < 256:
+        current = pending.pop()
+        visited += 1
+        if isinstance(current, dict):
+            for key, value in current.items():
+                normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
+                if normalized in token_keys and isinstance(value, str) and value.strip():
+                    return True
+                if isinstance(value, (dict, list)):
+                    pending.append(value)
+        elif isinstance(current, list):
+            pending.extend(value for value in current if isinstance(value, (dict, list)))
+    return False
+
+
 def after_request(response):
     """Grava metadados seguros; body_token é booleano, nunca o valor."""
     import sqlite3
@@ -295,9 +315,7 @@ def after_request(response):
         return response
     try:
         payload = request.get_json(silent=True)
-        body_token = int(isinstance(payload, dict) and any(
-            isinstance(payload.get(key), str) and bool(payload.get(key).strip())
-            for key in ("accessToken", "AccessToken", "token", "Token")))
+        body_token = int(_has_token_field(payload))
         conn = sqlite3.connect(_DB_PATH["path"], timeout=2)
         conn.execute("INSERT INTO request_log(ts,method,path,status,auth,size,body_token) VALUES (?,?,?,?,?,?,?)",
                      (now_iso(), request.method, path[:160], int(status),
