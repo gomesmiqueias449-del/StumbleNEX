@@ -24,7 +24,7 @@
       <label>Nome do torneio<input id="name" maxlength="80" value="Torneio Clássico" required></label>
       <label>Rounds<input id="rounds" type="number" min="1" max="14" value="5" required></label>
       <label>Região<select id="region" required><option value="SA">Carregando regiões…</option></select></label>
-      <p class="hint wide">O torneio será publicado imediatamente no jogo, com inscrições abertas. O encerramento padrão será em 24 horas.</p>
+      <p class="hint wide">O torneio será publicado imediatamente no jogo, com inscrições abertas na hora. O início será automático em 24 horas; o encerramento ocorrerá 24 horas depois.</p>
       <label>Prêmio do 1º lugar (gemas)<input id="gems" type="number" min="0" max="2000000000" value="0"></label>
       <label>Imagem do torneio<input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
       <label class="wide">Ou URL pública da imagem<input id="imageUrl" type="url" placeholder="https://…"></label>
@@ -97,7 +97,7 @@ $('create-form').addEventListener('submit',async(event)=>{
     let imageUrl=$('imageUrl').value.trim();
     const file=$('imageFile').files[0];
     if(file){const fd=new FormData();fd.append('image',file);const uploaded=await api('/admin/api/upload',{method:'POST',body:fd});imageUrl=uploaded.url;}
-    const payload={preset:'classico',name:$('name').value.trim(),rounds:Number($('rounds').value),region:$('region').value,status:5,gems:Number($('gems').value||0),imageUrl};
+    const payload={preset:'classico',name:$('name').value.trim(),rounds:Number($('rounds').value),region:$('region').value,status:1,gems:Number($('gems').value||0),imageUrl};
     const result=await api('/admin/api/tournaments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     showNotice(`Torneio publicado na Backbone. ID ${result.tournament.id}.`); await load();
   } catch(e) { showNotice(e.message,true); }

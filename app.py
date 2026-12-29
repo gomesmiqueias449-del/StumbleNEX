@@ -1744,7 +1744,10 @@ def admin_create():
             raise ValueError("A imagem precisa ser uma URL pública HTTP ou HTTPS válida.")
         now_dt = datetime.now(timezone.utc)
         requested_start = d.get("startAt") or d.get("time")
-        start_dt = parse_panel_datetime(requested_start) if requested_start else now_dt
+        # O APK lista torneios Upcoming (status 0/1); Running (5) some da
+        # tela Torneios. Sem agenda manual, publica já com inscrições abertas
+        # e início automático em 24h para permanecer visível no cliente.
+        start_dt = parse_panel_datetime(requested_start) if requested_start else now_dt + timedelta(hours=24)
         if not start_dt:
             start_dt = now_dt
         start = now_iso(start_dt)
@@ -1775,6 +1778,8 @@ def admin_create():
                             int(d.get("startInHours") or 1), rounds, region=region,
                             image_url=image_url, gems=gems, start_at=start_dt)
         data["endAt"] = now_iso(end_dt)
+        if name == "Torneio Clássico":
+            data["_clientUpcomingVisible"] = True
     except (TypeError, ValueError) as exc:
         return err(400, str(exc), "invalid_tournament", 400)
     if d.get("preset", "classico") == "classico" and name == "Torneio Clássico":
@@ -1942,22 +1947,46 @@ def seed_tournament():
             conn = db()
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT id FROM tournaments WHERE lower(trim(name))=lower(?) LIMIT 1",
+                "SELECT * FROM tournaments WHERE lower(trim(name))=lower(?) LIMIT 1",
                 ("Torneio Clássico",)).fetchone()
             if existing:
+                # Migração única do seed antigo: ele era criado como Running
+                # (5), e o APK o escondia na lista de torneios upcoming.
+                # Só remapear o seed sem inscritos e marcado como admin;
+                # torneios em uso ou registros arbitrários ficam intactos.
+                existing_data = json.loads(existing["data"] or "{}")
+                if (existing["is_admin"] and existing["status"] == 5
+                        and not existing_data.get("_clientUpcomingVisible")):
+                    signups = conn.execute(
+                        "SELECT COUNT(*) FROM tournament_signups WHERE tournament_id=?",
+                        (existing["id"],)).fetchone()[0]
+                    if not signups:
+                        now_dt = datetime.now(timezone.utc)
+                        start_dt = now_dt + timedelta(hours=24)
+                        end_dt = start_dt + timedelta(hours=24)
+                        opens = now_iso(now_dt)
+                        start = now_iso(start_dt)
+                        closes = now_iso(end_dt)
+                        existing_data["endAt"] = closes
+                        existing_data["_clientUpcomingVisible"] = True
+                        conn.execute(
+                            "UPDATE tournaments SET status=1,data=?,time=?,invitation_opens=?,"
+                            "invitation_closes=?,registration_opens=? WHERE id=?",
+                            (json.dumps(existing_data), start, opens, closes, opens, existing["id"]))
                 conn.commit()
                 return
             now_dt = datetime.now(timezone.utc)
-            start_dt = now_dt
+            start_dt = now_dt + timedelta(hours=24)
             end_dt = start_dt + timedelta(hours=24)
             data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5, start_at=start_dt)
             data["endAt"] = now_iso(end_dt)
+            data["_clientUpcomingVisible"] = True
             start = now_iso(start_dt)
             opens = now_iso(now_dt)
             closes = now_iso(end_dt)
             conn.execute(
                 "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("Torneio Clássico", 0, 5, json.dumps(data), start, opens, closes, opens, 0, 1, 1, 5, 1, 1, now_iso()))
+                ("Torneio Clássico", 0, 1, json.dumps(data), start, opens, closes, opens, 0, 1, 1, 5, 1, 1, now_iso()))
             conn.commit()
     except Exception:
         app.logger.exception("Falha ao garantir Torneio Clássico na Backbone")

@@ -255,10 +255,14 @@ class AuthRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
         tournament = response.get_json()["tournament"]
-        self.assertEqual(tournament["status"], 5)
+        self.assertEqual(tournament["status"], 1)
         self.assertEqual(tournament["RegionServer"], "SA")
-        self.assertLessEqual(
+        self.assertGreater(
             backend.parse_panel_datetime(tournament["time"]),
+            datetime.now(timezone.utc),
+        )
+        self.assertLessEqual(
+            backend.parse_panel_datetime(tournament["registrationOpens"]),
             datetime.now(timezone.utc),
         )
 
@@ -272,8 +276,11 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(list_payload["Tournaments"], game_tournaments)
         self.assertEqual(list_payload["TournamentList"], game_tournaments)
         published = next(t for t in game_tournaments if t["id"] == tournament["id"])
-        self.assertEqual(published["status"], 5)
+        self.assertEqual(published["status"], 1)
         self.assertEqual(published["setting"]["RegionServer"], "SA")
+        signup = self.client.post(
+            "/api/v1/tournamentSignup", json={"tournamentId": tournament["id"]}, headers=headers)
+        self.assertEqual(signup.status_code, 200)
         requirements = published["data"]["tournament-data"]["invitation-setting"]["requirements"]
         self.assertEqual(
             requirements["custom-requirement"],
@@ -310,8 +317,10 @@ class AuthRouteTests(unittest.TestCase):
         html = response.get_data(as_text=True)
         for control in ("/admin/api/regions", "id=\"region\"", "id=\"imageUrl\"",
                         "id=\"gems\"", "publicado imediatamente no jogo",
+                        "início será automático em 24 horas", "status:1",
                         "Publicar torneio clássico na Backbone"):
             self.assertIn(control, html)
+        self.assertNotIn("status:5", html)
         self.assertNotIn('id="startAt"', html)
 
     def test_panel_and_admin_api_require_login(self):
