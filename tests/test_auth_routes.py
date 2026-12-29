@@ -77,6 +77,36 @@ class AuthRouteTests(unittest.TestCase):
             "/api/v2/tournamentGetList", json={"Data": {"UserAccessToken": token}})
         self.assertEqual(nested_listing.status_code, 200)
 
+    def test_backbone_provisions_user_from_valid_foreign_access_token(self):
+        original_login, original_backbone = backend.LOGIN_ONLY, backend.BACKBONE_ONLY
+        backend.LOGIN_ONLY, backend.BACKBONE_ONLY = False, True
+        device_id = "foreign-signed-device-provision-001"
+        foreign = backend.make_access(999999, device_id)
+        token = json.dumps(foreign) if isinstance(foreign, dict) else foreign
+        try:
+            user = self.client.post(
+                "/api/v1/userGet", data={"AccessToken": token},
+                content_type="application/x-www-form-urlencoded")
+            self.assertEqual(user.status_code, 200)
+            self.assertEqual(user.get_json()["deviceId"], device_id)
+            local_id = user.get_json()["userId"]
+
+            # Repetir a requisição não cria uma segunda identidade local.
+            again = self.client.post("/api/v1/userGet", data={"AccessToken": token})
+            self.assertEqual(again.status_code, 200)
+            self.assertEqual(again.get_json()["userId"], local_id)
+            with backend.app.app_context():
+                rows = backend.db().execute(
+                    "SELECT id FROM users WHERE provider='device' AND provider_key=?",
+                    (backend.hashlib.sha256(device_id.encode()).hexdigest(),)).fetchall()
+            self.assertEqual(len(rows), 1)
+
+            listing = self.client.post(
+                "/api/v2/tournamentGetList", data={"AccessToken": token})
+            self.assertEqual(listing.status_code, 200)
+        finally:
+            backend.LOGIN_ONLY, backend.BACKBONE_ONLY = original_login, original_backbone
+
     def test_invalid_access_token_in_json_does_not_bypass_auth(self):
         response = self.client.post(
             "/api/v2/tournamentGetList", json={"AccessToken": "not-a-signed-token"}
@@ -396,6 +426,19 @@ class AuthRouteTests(unittest.TestCase):
         after = self.client.post("/api/v1/userGet", json={}, headers=headers)
         self.assertEqual(after.status_code, 200)
         self.assertEqual(after.get_json()["nick"], "Nome Final")
+
+    def test_user_change_nick_accepts_form_encoded_token_and_fields(self):
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-nick-form-001"})
+        self.assertEqual(login.status_code, 200)
+        changed = self.client.post(
+            "/api/v1/userChangeNick",
+            data={"AccessToken": login.get_json()["AccessToken"],
+                  "NickName": "Nome via Form", "PreferredNickHash": "98765"})
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.get_json()["nickName"], "Nome via Form")
+        self.assertEqual(changed.get_json()["nickNameHash"], 98765)
 
     def test_legacy_photon_jwt_passes_local_validator(self):
         response = self.client.post("/user/login", json={"DeviceId": "test-device-photon-001"})

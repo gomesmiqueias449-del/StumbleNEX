@@ -380,6 +380,27 @@ def bearer():
         if _dev:
             _row = db().execute("SELECT id, device_id FROM users WHERE device_id=?",
                                 (_dev,)).fetchone()
+            if not _row and BACKBONE_ONLY and not LOGIN_ONLY:
+                _provider_key = hashlib.sha256(str(_dev).encode()).hexdigest()
+                _row = db().execute(
+                    "SELECT id, device_id FROM users WHERE provider='device' AND provider_key=?",
+                    (_provider_key,)).fetchone()
+                if not _row:
+                    _nick = "Player"
+                    db().execute(
+                        "INSERT OR IGNORE INTO users(nick,nick_hash,provider,provider_key,email,"
+                        "password_hash,salt,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (_nick, nick_hash(_nick), "device", _provider_key, None, None, None,
+                         str(_dev), now_iso()))
+                    db().commit()
+                    _row = db().execute(
+                        "SELECT id, device_id FROM users WHERE provider='device' AND provider_key=?",
+                        (_provider_key,)).fetchone()
+                if _row and _row["device_id"] != _dev:
+                    db().execute("UPDATE users SET device_id=? WHERE id=?", (str(_dev), _row["id"]))
+                    db().commit()
+                    _row = db().execute("SELECT id, device_id FROM users WHERE id=?",
+                                        (_row["id"],)).fetchone()
             if _row:
                 return {"sub": _row["id"], "deviceId": _row["device_id"]}
         return p
@@ -1115,7 +1136,7 @@ def user_get():
 def change_nick():
     p, e = require_auth()
     if e: return e
-    d = request.get_json(silent=True) or {}
+    d = _login_request_body()
     # O cliente (BackboneHttpClient.UserChangeNick) manda
     # {nickName, preferredNickHash}; outras versoes mandam {nick} ou
     # {NickName}/{Nick}. Aceitar todos, sem recusar por capitalizacao.
