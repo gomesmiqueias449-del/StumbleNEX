@@ -71,6 +71,41 @@ class WheelRouteTests(unittest.TestCase):
         for skin_id in ("SKIN5", "SKIN11"):
             self.assertIn(skin_id, user["Skins"])
 
+    def test_blocked_common_skin_stays_locked_for_wheel(self):
+        # Pedido do dono do jogo: bloquear a skin comum Inmate 613
+        # (SKIN40) para testar a roleta -- ela nao pode vir no
+        # desbloqueio automatico do catalogo nem no inventario padrao.
+        with open(os.path.join(ROOT, "Shared.login.json"), encoding="utf-8") as handle:
+            shared = json.load(handle)
+        inmate = next(s for s in shared["Skins_v4"] if s["SkinID"] == "SKIN40")
+        self.assertEqual(inmate["FriendlyName"], "Inmate 613")
+        self.assertEqual(str(inmate["Rarity"]).upper(), "COMMON")
+        self.assertIn("SKIN40", wheel.BLOCKED_CATALOG_ITEMS.get("SKIN", set()))
+        self.assertNotIn("SKIN40", wheel.DEFAULT_INVENTORY["SKIN"])
+        user, _ = self._login()
+        self.assertNotIn("SKIN40", user["Skins"])
+        # Conta que ja tinha a skin salva perde so ela no proximo login.
+        with backend.app.app_context():
+            conn = backend.db()
+            user_id = conn.execute("SELECT id FROM users WHERE device_id=?",
+                                   (user["DeviceId"],)).fetchone()["id"]
+            conn.execute("INSERT OR IGNORE INTO user_items(user_id,item_type,item_id,source,acquired_at) "
+                         "VALUES (?,?,?,'catalog_unlock',?)",
+                         (user_id, "SKIN", "SKIN40", wheel.now_iso()))
+            conn.commit()
+            # Apaga o hash salvo para forcar o reprocessamento (no jogo,
+            # e o deploy do codigo novo que muda o fingerprint).
+            conn.execute("DELETE FROM user_catalog_unlocks WHERE user_id=?", (user_id,))
+            conn.commit()
+            wheel.unlock_catalog_inventory(conn, user_id, backend._cosmetic_catalog())
+            conn.commit()
+            row = conn.execute("SELECT 1 FROM user_items WHERE user_id=? AND item_type='SKIN' AND item_id='SKIN40'",
+                               (user_id,)).fetchone()
+            self.assertIsNone(row)
+            kept = conn.execute("SELECT 1 FROM user_items WHERE user_id=? AND item_type='SKIN' AND item_id='SKIN5'",
+                                (user_id,)).fetchone()
+            self.assertIsNotNone(kept)
+
     def test_spin_requires_authentication(self):
         response = self.client.post("/economy/purchaseluckyspinwheel", json={})
         self.assertEqual(response.status_code, 401)

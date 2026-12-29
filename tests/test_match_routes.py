@@ -48,8 +48,12 @@ class MatchRouteTests(unittest.TestCase):
 
     def test_login_unlocks_all_catalog_cosmetics_and_persists_them(self):
         user, _headers = self._login()
+        # Excecao de proposito (pedido do dono do jogo): a skin comum
+        # Inmate 613 (SKIN40) fica bloqueada para testar a roleta; todo o
+        # resto do catalogo continua sendo desbloqueado no login.
         catalog = {
-            "Skins": {row["SkinID"] for row in SHARED["Skins_v4"]},
+            "Skins": {row["SkinID"] for row in SHARED["Skins_v4"]}
+                     - set(backend.wheel.BLOCKED_CATALOG_ITEMS.get("SKIN", set())),
             "Emotes": {row["ID"] for row in SHARED["Emotes_v2"]},
             "Animations": {row["ID"] for row in SHARED["Animations_v2"]},
             "Footsteps": {row["ID"] for row in SHARED["Footsteps_v2"]},

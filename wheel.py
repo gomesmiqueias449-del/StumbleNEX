@@ -232,11 +232,22 @@ def ensure_inventory(conn, user_id):
                          "VALUES (?,?,?,?,?)", (user_id, item_type, item_id, "default", now_iso()))
 
 
+# Pedido do dono do jogo: bloquear esta skin comum de proposito para
+# testar a roleta -- ela NAO entra no desbloqueio automatico do catalogo
+# nem no inventario padrao, entao pode vir como premio novo no giro.
+# SKIN40 = Inmate 613 (COMUM no Shared). Para liberar de novo, basta
+# remover o par daqui; a roleta continua podendo entrega-la normalmente.
+BLOCKED_CATALOG_ITEMS = {
+    "SKIN": {"SKIN40"},
+}
+
+
 def unlock_catalog_inventory(conn, user_id, catalog):
     """Grant catalog cosmetics once per catalog revision, without touching currency."""
     normalized = {
         item_type: sorted({item for item in (catalog.get(item_type) or [])
-                           if isinstance(item, str) and item})
+                           if isinstance(item, str) and item
+                           and item not in BLOCKED_CATALOG_ITEMS.get(item_type, set())})
         for item_type in SUPPORTED_COSMETIC_TYPES
     }
     fingerprint = hashlib.sha256(json.dumps(normalized, sort_keys=True,
@@ -250,6 +261,12 @@ def unlock_catalog_inventory(conn, user_id, catalog):
             for item_type, items in normalized.items() for item_id in items]
     conn.executemany("INSERT OR IGNORE INTO user_items(user_id,item_type,item_id,source,acquired_at) "
                      "VALUES (?,?,?,?,?)", rows)
+    # Quem ja tinha a skin bloqueada salva no inventario (desbloqueio
+    # antigo do catalogo) perde so ela -- o resto do inventario fica.
+    for item_type, blocked in BLOCKED_CATALOG_ITEMS.items():
+        for item_id in blocked:
+            conn.execute("DELETE FROM user_items WHERE user_id=? AND item_type=? AND item_id=?",
+                         (user_id, item_type, item_id))
     conn.execute("INSERT INTO user_catalog_unlocks(user_id,catalog_hash,updated_at) VALUES (?,?,?) "
                  "ON CONFLICT(user_id) DO UPDATE SET catalog_hash=excluded.catalog_hash, "
                  "updated_at=excluded.updated_at", (user_id, fingerprint, acquired_at))
