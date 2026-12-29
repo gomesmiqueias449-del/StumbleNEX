@@ -129,7 +129,7 @@ class AuthRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
         tournament = response.get_json()["tournament"]
-        self.assertEqual(tournament["status"], 0)
+        self.assertEqual(tournament["status"], 1)
         self.assertEqual(tournament["time"], "2099-01-01T12:30:00Z")
         data = tournament["data"]
         self.assertEqual(data["setting"]["RegionServer"], "EU")
@@ -253,6 +253,7 @@ class AuthRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
         tournament = response.get_json()["tournament"]
+        self.assertEqual(tournament["status"], 1)
         start = datetime.fromisoformat(tournament["time"].replace("Z", "+00:00"))
         registration = datetime.fromisoformat(tournament["registrationOpens"].replace("Z", "+00:00"))
         invitation_open = datetime.fromisoformat(tournament["invitationOpens"].replace("Z", "+00:00"))

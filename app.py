@@ -210,15 +210,15 @@ def photon_region_options():
         return [{"code": "SA", "name": labels["SA"], "available": True}]
 
 def activate_scheduled_tournament(row):
-    """Ativa torneios agendados na primeira consulta da Backbone após o horário."""
-    if not row or row["status"] != 0 or not row["time"]:
+    """Ativa torneios agendados/abertos quando chega o horário de início."""
+    if not row or row["status"] not in (0, 1) or not row["time"]:
         return row
     try:
         start = parse_panel_datetime(row["time"])
     except ValueError:
         return row
     if start and start <= datetime.now(timezone.utc):
-        db().execute("UPDATE tournaments SET status=5 WHERE id=? AND status=0", (row["id"],))
+        db().execute("UPDATE tournaments SET status=5 WHERE id=? AND status IN (0,1)", (row["id"],))
         db().commit()
         return get_tournament(row["id"])
     return row
@@ -1709,7 +1709,12 @@ def admin_create():
         invitation_opens = now_iso(invitation_open_dt or registration_dt or now_dt)
         invitation_closes = now_iso(invitation_close_dt or end_dt)
         if d.get("status") is None:
-            status = 5 if start_dt <= datetime.now(timezone.utc) else 0
+            if start_dt <= now_dt:
+                status = 5
+            elif invitation_open_dt and invitation_open_dt <= now_dt:
+                status = 1
+            else:
+                status = 0
         else:
             status = int(d["status"])
         data = classic_data(name, d.get("maps") or list(ALL_MAPS),
@@ -1898,7 +1903,7 @@ def seed_tournament():
             closes = now_iso(end_dt)
             conn.execute(
                 "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("Torneio Clássico", 0, 0, json.dumps(data), start, opens, closes, opens, 0, 1, 1, 5, 1, 1, now_iso()))
+                ("Torneio Clássico", 0, 1, json.dumps(data), start, opens, closes, opens, 0, 1, 1, 5, 1, 1, now_iso()))
             conn.commit()
     except Exception:
         app.logger.exception("Falha ao garantir Torneio Clássico na Backbone")
