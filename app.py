@@ -599,9 +599,13 @@ def _cosmetic_catalog():
     return _COSMETIC_CATALOG_CACHE
 
 def default_balances():
+    # Pedido do dono do jogo: 50.000 gemas reais (moeda do jogo, gastavel
+    # e persistida na carteira), nao apenas numero visual. Vale para conta
+    # nova nos dois servicos; quem ja tem conta e completado ate esse piso
+    # em user_balances(). As demais moedas ficam como estavam.
     if REVS_LOGIN_ONLY:
-        return {"coins": 500, "gems": 500, "remove_ads": 0, "dust": 0, "aec": 0}
-    return {"coins": 10000, "gems": 0, "remove_ads": 0, "dust": 0, "aec": 0}
+        return {"coins": 500, "gems": 50000, "remove_ads": 0, "dust": 0, "aec": 0}
+    return {"coins": 10000, "gems": 50000, "remove_ads": 0, "dust": 0, "aec": 0}
 
 def _balance_entry(name, amount, last_given, seconds=0, max_amount=0, since=0):
     return {"Amount": int(amount), "Name": name, "SecondsPerUnit": seconds, "MaxAmount": max_amount,
@@ -613,6 +617,20 @@ def user_balances(row):
     conn = db()
     wheel.ensure_wallet(conn, row["id"], default_balances())
     conn.commit()
+    # Conta existente: completar as gemas ate o piso de 50.000 (sem reduzir
+    # saldo maior). ensure_wallet so cria moeda ausente; sem este passo,
+    # quem ja tinha 500/0 gemas continuaria com o saldo antigo. O delta vai
+    # para o ledger como bonus, igual a qualquer credito real da carteira.
+    _gems_floor = int(default_balances().get("gems") or 0)
+    if _gems_floor > 0:
+        _row = conn.execute(
+            "SELECT amount FROM wallets WHERE user_id=? AND currency='gems'",
+            (row["id"],)).fetchone()
+        _have = int(_row["amount"] or 0) if _row else 0
+        if _have < _gems_floor:
+            wheel.add_currency(conn, row["id"], "gems", _gems_floor - _have,
+                               "bonus_gems_50000", "floor_50000")
+            conn.commit()
     amounts = wheel.wallet_amounts(conn, row["id"])
     try:
         config = wheel.load_config(_shared_path())

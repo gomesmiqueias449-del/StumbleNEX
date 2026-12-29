@@ -49,7 +49,7 @@ class RevsLoginTests(unittest.TestCase):
         self.assertEqual(self.client.get("/admin/api/tournaments").status_code, 404)
         self.assertEqual(self.client.post("/api/v1/gameSessionCreate", json={}).status_code, 404)
 
-    def test_legacy_login_returns_500_coins_and_gems_and_photon_jwt(self):
+    def test_legacy_login_returns_500_coins_and_50000_gems_and_photon_jwt(self):
         device_id = f"revs-test-{secrets.token_hex(8)}"
         with patch.object(backend, "REVS_LOGIN_ONLY", True):
             response = self.client.post(
@@ -62,7 +62,7 @@ class RevsLoginTests(unittest.TestCase):
             payload = response.get_json()
             balances = {entry["Name"]: entry["Amount"] for entry in payload["User"]["Balances"]}
             self.assertEqual(balances["coins"], 500)
-            self.assertEqual(balances["gems"], 500)
+            self.assertEqual(balances["gems"], 50000)
             self.assertEqual(payload["User"]["PassTokens"], 0)
             # O APK le este JWT do login e configura o Custom Auth do Photon.
             self.assertTrue(payload["PhotonJwt"])
@@ -76,7 +76,7 @@ class RevsLoginTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             balances = {entry["Name"]: entry["Amount"] for entry in response.get_json()["User"]["Balances"]}
             self.assertEqual(balances["coins"], 10000)
-            self.assertEqual(balances["gems"], 0)
+            self.assertEqual(balances["gems"], 50000)
 
     def test_shared_json_keeps_current_backend_url(self):
         original = backend.LOGIN_ONLY

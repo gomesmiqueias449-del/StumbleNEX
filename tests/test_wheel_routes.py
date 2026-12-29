@@ -48,7 +48,7 @@ class WheelRouteTests(unittest.TestCase):
         user, _ = self._login()
         balances = self._balances(user)
         self.assertEqual(balances["coins"], 500)
-        self.assertEqual(balances["gems"], 500)
+        self.assertEqual(balances["gems"], 50000)
         self.assertEqual(balances["default_free_spins"], 1)
         self.assertEqual(balances["default_free_ad_spins"], 16)
         self.assertIn("LastLuckySpin", user)
