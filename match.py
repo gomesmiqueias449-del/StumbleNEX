@@ -72,9 +72,12 @@ def create_tables(conn):
       created_at TEXT NOT NULL, PRIMARY KEY(user_id, game_key, round_number));
     CREATE TABLE IF NOT EXISTS request_log(id INTEGER PRIMARY KEY AUTOINCREMENT,
       ts TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL,
-      auth INTEGER NOT NULL, size INTEGER NOT NULL);
+      auth INTEGER NOT NULL, size INTEGER NOT NULL, body_token INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS idx_request_log_ts ON request_log(ts);
     """)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(request_log)")}
+    if "body_token" not in columns:
+        conn.execute("ALTER TABLE request_log ADD COLUMN body_token INTEGER NOT NULL DEFAULT 0")
 
 
 # ------------------------------------------------------------------ helpers
@@ -283,7 +286,7 @@ _DB_PATH = {"path": None}
 
 
 def after_request(response):
-    """Grava chamadas relevantes (sem cabecalhos, tokens, corpo ou query)."""
+    """Grava metadados seguros; body_token é booleano, nunca o valor."""
     import sqlite3
     from flask import request
     path = request.path
@@ -291,11 +294,15 @@ def after_request(response):
     if not (status >= 400 or path.startswith(LOG_PREFIXES)) or not _DB_PATH["path"]:
         return response
     try:
+        payload = request.get_json(silent=True)
+        body_token = int(isinstance(payload, dict) and any(
+            isinstance(payload.get(key), str) and bool(payload.get(key).strip())
+            for key in ("accessToken", "AccessToken", "token", "Token")))
         conn = sqlite3.connect(_DB_PATH["path"], timeout=2)
-        conn.execute("INSERT INTO request_log(ts,method,path,status,auth,size) VALUES (?,?,?,?,?,?)",
+        conn.execute("INSERT INTO request_log(ts,method,path,status,auth,size,body_token) VALUES (?,?,?,?,?,?,?)",
                      (now_iso(), request.method, path[:160], int(status),
                       1 if request.headers.get("Authorization") else 0,
-                      int(response.content_length or 0)))
+                      int(response.content_length or 0), body_token))
         conn.execute("DELETE FROM request_log WHERE id <= (SELECT MAX(id) - ? FROM request_log)",
                      (LOG_KEEP,))
         conn.commit()
@@ -621,10 +628,11 @@ def register(app, backend, shared_path):
             return _guard()
         limit = max(1, min(_int(request.args.get("limit"), 200), LOG_KEEP))
         rows = backend.db().execute(
-            "SELECT ts,method,path,status,auth,size FROM request_log ORDER BY id DESC LIMIT ?",
+            "SELECT ts,method,path,status,auth,size,body_token FROM request_log ORDER BY id DESC LIMIT ?",
             (limit,)).fetchall()
         items = [{"t": r["ts"], "m": r["method"], "p": r["path"], "s": r["status"],
-                  "auth": bool(r["auth"]), "b": r["size"]} for r in reversed(rows)]
+                  "auth": bool(r["auth"]), "body_token": bool(r["body_token"]),
+                  "b": r["size"]} for r in reversed(rows)]
         misses = {}
         for item in items:
             if item["s"] >= 400:

@@ -352,39 +352,51 @@ def auth_response(row, device_id, is_new=False):
             "isNewUser": is_new, "createNewUser": is_new, "user": _user, "userData": _user}
 
 def bearer():
-    a = request.headers.get("Authorization", "")
-    if not a.lower().startswith("bearer "): return None
-    tok = a[7:].strip()
-    p = verify_access(tok)
-    if p:
-        # Login e Backbone sao servicos separados com bancos proprios: o
-        # "sub" do accessToken e o id no banco do servico que emitiu o token.
-        # Ao usar token do login na Backbone, esse id nao existe no banco
-        # local (userGet retornava 404). Remapeia pelo deviceId, que e a
-        # identidade estavel do jogador nos dois bancos.
+    def _access_principal(token):
+        p = verify_access(token)
+        if not p:
+            return None
+        # Login e Backbone mantêm bancos separados; remapear por deviceId
+        # preserva a identidade sem confiar em userId enviado pelo cliente.
         _dev = p.get("deviceId")
         if _dev:
             _row = db().execute("SELECT id, device_id FROM users WHERE device_id=?",
                                 (_dev,)).fetchone()
-            if _row: return {"sub": _row["id"], "deviceId": _row["device_id"]}
+            if _row:
+                return {"sub": _row["id"], "deviceId": _row["device_id"]}
         return p
-    # PhotonJwt so pertence ao servico Login: a Backbone nao depende do
-    # Photon Auth e nao valida esse token.
-    if not LOGIN_ONLY:
-        return None
-    # PhotonJwt (HS256) do /user/login: o cliente v0.46 usa esse token como
-    # Bearer no /user/inventory/selection. Sem reconhecê-lo, a seleção cai
-    # no fallback anônimo (userId 0) e o cliente para depois da seleção.
-    _ph = verify_photon_jwt(tok)
-    if _ph:
-        _row = db().execute("SELECT id, device_id FROM users WHERE device_id=?",
-                            (_ph.get("deviceId"),)).fetchone()
-        if _row: return {"sub": _row["id"], "deviceId": _row["device_id"]}
-    # token simples da lib (/user/login): resolve pelo deviceId dono do token
-    rows = db().execute("SELECT id, device_id FROM users WHERE provider='device'").fetchall()
-    for r in rows:
-        if hmac.compare_digest(_legacy_token(r["id"], r["device_id"]), tok):
-            return {"sub": r["id"], "deviceId": r["device_id"]}
+
+    a = request.headers.get("Authorization", "")
+    tok = a[7:].strip() if a.lower().startswith("bearer ") else ""
+    p = _access_principal(tok) if tok else None
+    if p:
+        return p
+
+    # PhotonJwt e o token legado só são aceitos no serviço Login e apenas via
+    # cabeçalho. A Backbone não pode tratar essas credenciais como acesso.
+    if LOGIN_ONLY and tok:
+        _ph = verify_photon_jwt(tok)
+        if _ph:
+            _row = db().execute("SELECT id, device_id FROM users WHERE device_id=?",
+                                (_ph.get("deviceId"),)).fetchone()
+            if _row:
+                return {"sub": _row["id"], "deviceId": _row["device_id"]}
+        rows = db().execute("SELECT id, device_id FROM users WHERE provider='device'").fetchall()
+        for r in rows:
+            if hmac.compare_digest(_legacy_token(r["id"], r["device_id"]), tok):
+                return {"sub": r["id"], "deviceId": r["device_id"]}
+
+    # Algumas builds Unity enviam AccessToken no JSON em vez do cabeçalho.
+    # Só tokens assinados e não expirados passam pelo mesmo validador; não há
+    # fallback para userId/deviceId sem token nem para a lista pública.
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict):
+        for key in ("accessToken", "AccessToken", "token", "Token"):
+            value = payload.get(key)
+            if isinstance(value, str) and value:
+                p = _access_principal(value)
+                if p:
+                    return p
     return None
 
 def require_auth():

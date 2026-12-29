@@ -59,6 +59,24 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(tournaments.status_code, 200)
         self.assertIn("tournaments", tournaments.get_json())
 
+    def test_signed_access_token_in_json_authenticates_protected_routes(self):
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-body-access-001"},
+        )
+        self.assertEqual(login.status_code, 200)
+        token = login.get_json()["AccessToken"]
+        user = self.client.post("/api/v1/userGet", json={"AccessToken": token})
+        self.assertEqual(user.status_code, 200)
+        listing = self.client.post("/api/v2/tournamentGetList", json={"accessToken": token})
+        self.assertEqual(listing.status_code, 200)
+
+    def test_invalid_access_token_in_json_does_not_bypass_auth(self):
+        response = self.client.post(
+            "/api/v2/tournamentGetList", json={"AccessToken": "not-a-signed-token"}
+        )
+        self.assertEqual(response.status_code, 401)
+
     def test_external_login_rejects_missing_credentials(self):
         response = self.client.post("/api/v1/userLoginExternal", json={})
         self.assertEqual(response.status_code, 400)
