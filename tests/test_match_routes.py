@@ -201,6 +201,31 @@ class MatchRouteTests(unittest.TestCase):
         self.assertTrue(any(item["p"] == "/matchmaking/filter" for item in log["requests"]))
         self.assertNotIn("secret-token-value", json.dumps(log))
 
+    def test_debug_requests_records_successful_tournament_proxy_without_tokens(self):
+        class Upstream:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+
+            def read(self):
+                return b'{"tournaments":[]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with patch.dict(backend.app.config, {"TESTING": False}), \
+                patch.object(backend, "urlopen", return_value=Upstream()):
+            response = self.client.post("/api/v2/tournamentGetList", json={},
+                                        headers={"Authorization": "secret-token-value"})
+        self.assertEqual(response.status_code, 200)
+        log = self.client.get("/debug/requests?limit=50").get_json()
+        self.assertTrue(any(item["m"] == "POST" and
+                            item["p"] == "/api/v2/tournamentGetList" and
+                            item["s"] == 200 for item in log["requests"]))
+        self.assertNotIn("secret-token-value", json.dumps(log))
+
 
 class MatchIsolationTests(unittest.TestCase):
     @classmethod

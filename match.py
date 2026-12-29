@@ -44,7 +44,8 @@ LOG_PREFIXES = ("/round/", "/matchmaking/", "/discoverability", "/playcount", "/
                 "/user/config", "/onlinecheck", "/feature-flags", "/missions", "/user/news",
                 "/highscore/", "/game-events/", "/usersettings", "/user-equipped", "/user/terms",
                 "/user/age", "/Shared.json", "/shared/", "/user/login", "/photon/auth",
-                "/economy/", "/api/v1/userLogin", "/api/v1/ping", "/user/update")
+                "/economy/", "/api/v1/userLogin", "/api/v1/ping", "/user/update",
+                "/api/v2/tournamentGetList", "/api/v2/tournamentGetData")
 LOGIN_ONLY_PREFIXES = ("/round/", "/matchmaking/", "/discoverability/", "/bots", "/playcount",
                        "/onlinecheck", "/feature-flags", "/missions", "/highscore/",
                        "/user/config", "/debug/requests")
