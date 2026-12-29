@@ -3,7 +3,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 _TEST_DB = tempfile.NamedTemporaryFile(prefix="backbone-tests-", suffix=".db", delete=False)
@@ -151,8 +151,7 @@ class AuthRouteTests(unittest.TestCase):
         headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
         signup = self.client.post(
             "/api/v1/tournamentSignup", json={"tournamentId": tournament["id"]}, headers=headers)
-        self.assertEqual(signup.status_code, 400)
-        self.assertEqual(signup.get_json()["errorReference"], "registration_not_open")
+        self.assertEqual(signup.status_code, 200)
 
         with backend.app.app_context():
             backend.db().execute(
@@ -245,6 +244,24 @@ class AuthRouteTests(unittest.TestCase):
         tournament = response.get_json()["tournament"]
         self.assertEqual(tournament["roundCount"], 14)
         self.assertEqual(tournament["endAt"], "2099-12-29T13:10:00Z")
+
+    def test_admin_create_defaults_to_open_registration_and_24_hour_window(self):
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"name": "Torneio Agenda Padrão", "region": "SA",
+                  "startAt": "2099-12-29T12:30:00Z"},
+        )
+        self.assertEqual(response.status_code, 201)
+        tournament = response.get_json()["tournament"]
+        start = datetime.fromisoformat(tournament["time"].replace("Z", "+00:00"))
+        registration = datetime.fromisoformat(tournament["registrationOpens"].replace("Z", "+00:00"))
+        invitation_open = datetime.fromisoformat(tournament["invitationOpens"].replace("Z", "+00:00"))
+        invitation_close = datetime.fromisoformat(tournament["invitationCloses"].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(tournament["endAt"].replace("Z", "+00:00"))
+        self.assertLess(registration, start)
+        self.assertEqual(invitation_open, registration)
+        self.assertEqual(invitation_close, start + timedelta(hours=24))
+        self.assertEqual(end, invitation_close)
 
     def test_tournament_get_data_pascal_case_and_seeded_match(self):
         # Regressao do carregando infinito na escolha de mapa: o cliente le

@@ -1688,22 +1688,26 @@ def admin_create():
         if len(image_url) > 2048 or (image_url and
                 (urlparse(image_url).scheme not in ("http", "https") or not urlparse(image_url).netloc)):
             raise ValueError("A imagem precisa ser uma URL pública HTTP ou HTTPS válida.")
+        now_dt = datetime.now(timezone.utc)
         requested_start = d.get("startAt") or d.get("time")
-        if requested_start:
-            start_dt = parse_panel_datetime(requested_start)
-        else:
-            start_dt = datetime.now(timezone.utc)
+        start_dt = parse_panel_datetime(requested_start) if requested_start else now_dt
         if not start_dt:
-            start_dt = datetime.now(timezone.utc)
+            start_dt = now_dt
         start = now_iso(start_dt)
         end_requested = d.get("endAt") or d.get("endTime") or d.get("finishAt")
-        end_dt = parse_panel_datetime(end_requested) if end_requested else None
-        if end_dt and end_dt <= start_dt:
+        end_dt = parse_panel_datetime(end_requested) if end_requested else start_dt + timedelta(hours=24)
+        if end_dt <= start_dt:
             raise ValueError("O horário de encerramento deve ser posterior ao início.")
-        registration = d.get("registrationOpens") or start
-        registration_dt = parse_panel_datetime(registration)
-        if registration_dt:
-            registration = now_iso(registration_dt)
+        # Sem horário explícito, abrir inscrições imediatamente e mantê-las
+        # abertas até 24h depois do início, em vez de fechar no próprio início.
+        registration_dt = parse_panel_datetime(d.get("registrationOpens")) if d.get("registrationOpens") else now_dt
+        registration = now_iso(registration_dt or now_dt)
+        invitation_open_dt = parse_panel_datetime(d.get("invitationOpens")) if d.get("invitationOpens") else registration_dt
+        invitation_close_dt = parse_panel_datetime(d.get("invitationCloses")) if d.get("invitationCloses") else end_dt
+        if invitation_open_dt and invitation_close_dt and invitation_close_dt <= invitation_open_dt:
+            raise ValueError("O fechamento dos convites deve ser posterior à abertura.")
+        invitation_opens = now_iso(invitation_open_dt or registration_dt or now_dt)
+        invitation_closes = now_iso(invitation_close_dt or end_dt)
         if d.get("status") is None:
             status = 5 if start_dt <= datetime.now(timezone.utc) else 0
         else:
@@ -1711,8 +1715,7 @@ def admin_create():
         data = classic_data(name, d.get("maps") or list(ALL_MAPS),
                             int(d.get("startInHours") or 1), rounds, region=region,
                             image_url=image_url, gems=gems, start_at=start_dt)
-        if end_dt:
-            data["endAt"] = now_iso(end_dt)
+        data["endAt"] = now_iso(end_dt)
     except (TypeError, ValueError) as exc:
         return err(400, str(exc), "invalid_tournament", 400)
     if d.get("preset", "classico") == "classico" and name == "Torneio Clássico":
@@ -1728,9 +1731,7 @@ def admin_create():
             db().execute(
                 "UPDATE tournaments SET type=?,status=?,data=?,time=?,invitation_opens=?,invitation_closes=?,registration_opens=?,round_count=? WHERE id=?",
                 (int(d.get("type") or 0), status, json.dumps(data), start,
-                 d.get("invitationOpens") or registration,
-                 d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start),
-                 registration, rounds, existing["id"]))
+                 invitation_opens, invitation_closes, registration, rounds, existing["id"]))
             db().commit()
             row = get_tournament(existing["id"])
             return jsonify({"ok": True, "updated": True,
@@ -1738,8 +1739,7 @@ def admin_create():
     cur = db().execute(
         "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (name, int(d.get("type") or 0), status, json.dumps(data), start,
-         d.get("invitationOpens") or registration,
-         d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start), registration,
+         invitation_opens, invitation_closes, registration,
          int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, rounds, 1,
          1 if d.get("isAdmin", True) else 0, now_iso()))
     db().commit()
