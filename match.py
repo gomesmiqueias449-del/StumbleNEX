@@ -48,7 +48,7 @@ LOG_PREFIXES = ("/round/", "/matchmaking/", "/discoverability", "/playcount", "/
                 "/api/v2/tournamentGetList", "/api/v2/tournamentGetData")
 LOGIN_ONLY_PREFIXES = ("/round/", "/matchmaking/", "/discoverability/", "/bots", "/playcount",
                        "/onlinecheck", "/feature-flags", "/missions", "/highscore/",
-                       "/user/config", "/debug/requests")
+                       "/user/config")
 LOGIN_ONLY_PATHS = ("/user/news", "/game-events/me", "/round/check", "/usersettings/photonregion",
                     "/user-equipped-cosmetics/update", "/user/terms-of-service", "/user/age")
 
@@ -617,7 +617,7 @@ def register(app, backend, shared_path):
                         "UpdatedUser": user, "SignedPayload": body.get("SignedPayload") or ""})
 
     def debug_requests():
-        if _login_only():
+        if not (backend.LOGIN_ONLY or backend.BACKBONE_ONLY):
             return _guard()
         limit = max(1, min(_int(request.args.get("limit"), 200), LOG_KEEP))
         rows = backend.db().execute(

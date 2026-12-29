@@ -239,8 +239,11 @@ class MatchIsolationTests(unittest.TestCase):
         backend.LOGIN_ONLY, backend.BACKBONE_ONLY = cls._role
 
     def test_backbone_does_not_serve_lobby_or_round_routes(self):
-        for path in LOBBY_GET + ("/debug/requests", "/usersettings/photonregion"):
+        for path in LOBBY_GET + ("/usersettings/photonregion",):
             self.assertEqual(self.backbone.get(path).status_code, 404, path)
+        debug = self.backbone.get("/debug/requests?limit=1")
+        self.assertEqual(debug.status_code, 200)
+        self.assertEqual(set(debug.get_json()), {"count", "errors", "requests"})
         for path in ROUND_POSTS:
             self.assertEqual(self.backbone.post(path, json={}).status_code, 404, path)
 
