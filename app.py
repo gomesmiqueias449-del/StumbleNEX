@@ -46,6 +46,8 @@ BACKBONE_ONLY = SERVICE_ROLE in ("backbone", "tournament", "torneio")
 PORT = int(os.environ.get("PORT", "8000"))
 BACKBONE_URL = (os.environ.get("BACKBONE_URL") or
                 "https://stumble-past-backbone.onrender.com").rstrip("/")
+LOGIN_URL = (os.environ.get("LOGIN_URL") or
+             "https://stumble-past-login.onrender.com").rstrip("/")
 DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
 SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
 # Segredo do PhotonJwt (HS256). No Render, defina PHOTON_JWT_SECRET (ou LEAGUE_SALT).
@@ -1059,6 +1061,26 @@ def change_nick():
             (p["sub"], current["nick"], nick, current["nick_hash"], new_hash,
              p.get("deviceId") or current["device_id"] or "", now_iso()))
         conn.commit()
+    # Login e Backbone sao servicos separados, com bancos proprios. O jogo
+    # troca o nome num servico e le o perfil no outro (userGet/userLogin),
+    # entao trocar so aqui fazia o nome "voltar" ao antigo na tela seguinte.
+    # Espelhar a mesma troca no outro servico, usando o MESMO Bearer que o
+    # cliente mandou (ele e remapeado pelo deviceId no outro lado). O header
+    # X-Nick-Sync evita loop: quem recebe o espelho nao espelha de volta.
+    # Falha do outro servico nunca derruba a troca ja gravada aqui.
+    if request.headers.get("X-Nick-Sync") != "1" and not app.testing:
+        _auth = request.headers.get("Authorization", "")
+        if _auth:
+            _peer = LOGIN_URL if BACKBONE_ONLY else BACKBONE_URL
+            _body = json.dumps({"nickName": nick, "preferredNickHash": new_hash}).encode()
+            _req = UrlRequest(_peer + "/api/v1/userChangeNick", data=_body, method="POST",
+                              headers={"Content-Type": "application/json",
+                                       "Authorization": _auth, "X-Nick-Sync": "1"})
+            try:
+                with urlopen(_req, timeout=25) as _resp:
+                    _resp.read()
+            except Exception as _exc:  # peer dormindo/erro: troca local ja valeu
+                app.logger.warning("nick sync peer falhou servico=%s erro=%s", SERVICE_ROLE, _exc)
     row = conn.execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
     # Responder com o MESMO formato completo do userGet (inclui
     # lastSynch/quests/tiles/layouts/BattlePass). So o public_user cru

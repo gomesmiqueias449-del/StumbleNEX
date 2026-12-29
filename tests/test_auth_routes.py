@@ -432,6 +432,55 @@ class AuthRouteTests(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(tuple(row), ("Nome Inicial", "Nome Atualizado", "test-device-nick-history-001"))
 
+    def test_user_change_nick_syncs_to_peer_service(self):
+        # Regressao "nome volta ao antigo": Login e Backbone tem bancos
+        # separados. O jogo troca o nome num servico e le o perfil no
+        # outro, entao a troca precisa ser espelhada no peer (mesmo
+        # Bearer, remapeado por deviceId), sem loop (X-Nick-Sync: 1).
+        import io as _io
+        login = self.client.post("/api/v1/userLogin", json={
+            "provider": "device", "deviceId": "test-device-nick-sync-001",
+            "nickName": "Sync Antes"})
+        self.assertEqual(login.status_code, 200)
+        access = login.get_json()["accessToken"]
+        calls = []
+
+        class _FakeResp(_io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        original_urlopen = backend.urlopen
+        original_testing = backend.app.testing
+        try:
+            backend.app.testing = False
+            def _fake_urlopen(req, timeout=None):
+                calls.append(req)
+                return _FakeResp(b'{"ok": true}')
+            backend.urlopen = _fake_urlopen
+            changed = self.client.post(
+                "/api/v1/userChangeNick",
+                json={"nickName": "Sync Depois", "preferredNickHash": 909090},
+                headers={"Authorization": f"Bearer {access}"})
+            self.assertEqual(changed.status_code, 200)
+            self.assertEqual(changed.get_json()["nick"], "Sync Depois")
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].full_url.endswith("/api/v1/userChangeNick"))
+            self.assertEqual(calls[0].headers.get("X-nick-sync"), "1")
+            self.assertEqual(calls[0].headers.get("Authorization"), f"Bearer {access}")
+            self.assertEqual(json.loads(calls[0].data.decode()),
+                             {"nickName": "Sync Depois", "preferredNickHash": 909090})
+            # Quem recebe o espelho nao espelha de volta (sem loop).
+            calls.clear()
+            mirrored = self.client.post(
+                "/api/v1/userChangeNick",
+                json={"nickName": "Sync Espelhado"},
+                headers={"Authorization": f"Bearer {access}", "X-Nick-Sync": "1"})
+            self.assertEqual(mirrored.status_code, 200)
+            self.assertEqual(calls, [])
+        finally:
+            backend.urlopen = original_urlopen
+            backend.app.testing = original_testing
+
 
 if __name__ == "__main__":
     unittest.main()
