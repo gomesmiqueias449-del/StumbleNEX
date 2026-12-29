@@ -184,6 +184,11 @@ class AuthRouteTests(unittest.TestCase):
         published = next(t for t in game_tournaments if t["id"] == tournament["id"])
         self.assertEqual(published["status"], 5)
         self.assertEqual(published["setting"]["RegionServer"], "SA")
+        requirements = published["data"]["tournament-data"]["invitation-setting"]["requirements"]
+        self.assertEqual(
+            requirements["custom-requirement"],
+            [{"@name": "server_region", "@value": "sa"}],
+        )
 
     def test_classic_panel_publish_updates_existing_seed_without_duplicate(self):
         before = self.client.get("/admin/api/tournaments").get_json()["tournaments"]

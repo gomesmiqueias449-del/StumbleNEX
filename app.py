@@ -1519,8 +1519,8 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
                    "groupCount": 1, "GroupCount": 1, "minCheckinsPerTeam": 1, "MinCheckinsPerTeam": 1,
                    "isLoserBracketSeeded": False, "IsLoserBracketSeeded": False, "isSkipAllowed": False, "IsSkipAllowed": False,
                    "scores": [], "Scores": [], "round": rounds_json, "rounds": rounds_json, "Rounds": rounds_json}]
-    return {
-        "tournamentData": {
+    custom_requirements = [{"@name": "server_region", "@value": region.lower()}]
+    tournament_data = {
             "id": 0, "type": 0, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
             "minCheckinsPerTeam": 1, "groupCount": 1, "seedLoserBracket": False,
             "allowedRebuyCount": 0, "allowedRebuyUntilRoundId": 0, "rebuyPrice": 0,
@@ -1528,6 +1528,13 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
             "MinCheckinsPerTeam": 1, "GroupCount": 1, "SeedLoserBracket": False,
             "AllowedRebuyCount": 0, "AllowedRebuyUntilRoundId": 0, "RebuyPrice": 0,
             "invitationSetting": {"isInvitationOnly": False, "maxInvites": 0},
+            "invitation-setting": {
+                "isInvitationOnly": False, "maxInvites": 0,
+                "requirements": {
+                    "@min-rank": 0,
+                    "custom-requirement": custom_requirements,
+                },
+            },
             "requirements": {"minRank": 0},
             "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
                              "MaxTeams": 16, "MaxLoses": 1, "MinTeamsPerMatch": 1, "MaxTeamsPerMatch": 16},
@@ -1535,7 +1542,10 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
             "ImageUrl": image_url, "IconUrl": image_url,
             "phase": phase_json, "Phase": phase_json, "phases": phase_json, "Phases": phase_json,
             "prizeSetting": {"reward": prize_rewards},
-        },
+    }
+    return {
+        "tournamentData": tournament_data,
+        "tournament-data": tournament_data,
         "invitationSetting": {"isInvitationOnly": False},
         "requirements": {"minRank": 0},
         "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "MaxTeams": 16, "MaxLoses": 1},

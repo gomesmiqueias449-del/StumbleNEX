@@ -43,6 +43,20 @@ class ClassicAutoSeedTests(unittest.TestCase):
         self.assertEqual(rows[1][1], 5)
         self.assertEqual(len(rows[1][2]["maps"]), len(backend.ALL_MAPS))
 
+    def test_seed_payload_has_exact_backbone_regional_requirement_contract(self):
+        rows = self._panel_with_db([])
+        self.assertEqual(len(rows), 1)
+        data = rows[0][2]
+        self.assertEqual(data["setting"]["RegionServer"], "SA")
+        self.assertEqual(data["setting"]["RegionCluster"], "SA")
+
+        requirements = data["tournament-data"]["invitation-setting"]["requirements"]
+        self.assertEqual(requirements["@min-rank"], 0)
+        self.assertEqual(
+            requirements["custom-requirement"],
+            [{"@name": "server_region", "@value": "sa"}],
+        )
+
     def test_panel_does_not_duplicate_or_update_existing_classic(self):
         original_data = {"marker": "existing-classic-must-not-change"}
         rows = self._panel_with_db([
