@@ -341,7 +341,8 @@ def auth_response(row, device_id, is_new=False):
     _dev = device_id or row["device_id"] or ""
     _photon_jwt = make_photon_jwt(_stumble_id(row["id"], _dev), _dev, row["nick"])
     return {"userId": row["id"], "userID": row["id"], "accessToken": tok, "AccessToken": tok,
-            "refreshToken": ref, "RefreshToken": ref, "expireAt": exp, "expiresIn": ACCESS_TTL,
+            "refreshToken": ref, "RefreshToken": ref, "expireAt": exp, "ExpireAt": exp,
+            "expiresIn": ACCESS_TTL,
             "expires_in": ACCESS_TTL, "deviceId": device_id, "DeviceId": device_id,
             "PhotonJwt": _photon_jwt, "photonJwt": _photon_jwt,
             "nick": row["nick"], "nickName": row["nick"], "nickNameHash": row["nick_hash"],
