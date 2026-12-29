@@ -213,6 +213,16 @@ class MatchRouteTests(unittest.TestCase):
         self.assertFalse(item["auth"])
         self.assertNotIn(secret, json.dumps(log))
 
+    def test_debug_requests_records_form_token_presence_only(self):
+        secret = "form-body-secret-value"
+        response = self.client.post("/api/v1/userLoginExternal", data={"AccessToken": secret})
+        self.assertEqual(response.status_code, 400)
+        log = self.client.get("/debug/requests?limit=50").get_json()
+        item = next(item for item in reversed(log["requests"])
+                    if item["p"] == "/api/v1/userLoginExternal")
+        self.assertTrue(item["body_token"])
+        self.assertNotIn(secret, json.dumps(log))
+
     def test_debug_requests_records_successful_tournament_proxy_without_tokens(self):
         class Upstream:
             status = 200

@@ -315,6 +315,8 @@ def after_request(response):
         return response
     try:
         payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) and request.form:
+            payload = request.form.to_dict()
         body_token = int(_has_token_field(payload))
         conn = sqlite3.connect(_DB_PATH["path"], timeout=2)
         conn.execute("INSERT INTO request_log(ts,method,path,status,auth,size,body_token) VALUES (?,?,?,?,?,?,?)",

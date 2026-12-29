@@ -1379,7 +1379,9 @@ def t_list():
     rows = [activate_scheduled_tournament(r) for r in rows]
     total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
     items = [tournament_json(r, p["sub"], full=False) for r in rows]
-    return jsonify({"tournaments": items, "items": items, "results": items,
+    return jsonify({"tournaments": items, "Tournaments": items,
+                    "tournamentList": items, "TournamentList": items,
+                    "items": items, "results": items,
                     "totalCount": total, "total": total, "page": page, "maxResults": maxr})
 
 @app.route("/api/v2/tournamentGetData", methods=["POST"])

@@ -237,7 +237,10 @@ class AuthRouteTests(unittest.TestCase):
         headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
         listing = self.client.post("/api/v2/tournamentGetList", json={}, headers=headers)
         self.assertEqual(listing.status_code, 200)
-        game_tournaments = listing.get_json()["tournaments"]
+        list_payload = listing.get_json()
+        game_tournaments = list_payload["tournaments"]
+        self.assertEqual(list_payload["Tournaments"], game_tournaments)
+        self.assertEqual(list_payload["TournamentList"], game_tournaments)
         published = next(t for t in game_tournaments if t["id"] == tournament["id"])
         self.assertEqual(published["status"], 5)
         self.assertEqual(published["setting"]["RegionServer"], "SA")
