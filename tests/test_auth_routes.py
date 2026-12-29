@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 
 _TEST_DB = tempfile.NamedTemporaryFile(prefix="backbone-tests-", suffix=".db", delete=False)
@@ -20,6 +21,15 @@ class AuthRouteTests(unittest.TestCase):
         backend.app.config.update(TESTING=True)
         cls.client = backend.app.test_client()
 
+    def setUp(self):
+        self._role = (backend.LOGIN_ONLY, backend.BACKBONE_ONLY)
+        if self._testMethodName.startswith("test_photon_auth") or self._testMethodName.startswith("test_legacy_photon"):
+            backend.LOGIN_ONLY = True
+            backend.BACKBONE_ONLY = False
+
+    def tearDown(self):
+        backend.LOGIN_ONLY, backend.BACKBONE_ONLY = self._role
+
     def test_external_login_accepts_same_device_contract_as_user_login(self):
         response = self.client.post(
             "/api/v1/userLoginExternal",
@@ -31,6 +41,9 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(payload["deviceId"], "test-device-route-001")
         self.assertTrue(payload["PhotonJwt"])
         self.assertEqual(payload["user"]["nick"], "Test Player")
+        self.assertFalse(payload["HasBattlePass"])
+        self.assertEqual(payload["BattlePass"]["PassID"], 72)
+        self.assertEqual(payload["user"]["BattlePass"]["PremiumPassRewards"], [])
 
         tournaments = self.client.post(
             "/api/v2/tournamentGetList",
@@ -69,6 +82,158 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["accessToken"])
 
+    def test_external_login_accepts_pascal_case_device_identity(self):
+        response = self.client.post(
+            "/api/v1/userLoginExternal",
+            json={"Provider": "Device", "DeviceID": "test-device-pascal-001",
+                  "NickName": "Pascal Player"},
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["deviceId"], "test-device-pascal-001")
+        self.assertEqual(payload["user"]["nick"], "Pascal Player")
+
+    def test_external_login_accepts_nested_pascal_case_identity(self):
+        response = self.client.post(
+            "/api/v1/userLoginExternal",
+            json={"Data": {"Provider": "Device", "Parameters": {"UniqueID": "test-device-nested-001"}}},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["accessToken"])
+
+    def test_external_login_accepts_form_encoded_pascal_case_identity(self):
+        response = self.client.post(
+            "/api/v1/userLoginExternal",
+            data={"Provider": "Device", "DeviceID": "test-device-form-001"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["deviceId"], "test-device-form-001")
+
+    def test_admin_regions_lists_available_photon_regions(self):
+        response = self.client.get("/admin/api/regions")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        codes = {region["code"] for region in payload["regions"]}
+        self.assertIn("SA", codes)
+        self.assertEqual(payload["default"], "SA")
+
+    def test_admin_create_publishes_region_image_gem_prize_and_schedule(self):
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"preset": "classico", "name": "Classic Panel Test", "rounds": 3,
+                  "region": "EU", "startAt": "2099-01-01T12:30:00Z", "gems": 125,
+                  "imageUrl": "https://cdn.example.com/tournament.png"},
+        )
+        self.assertEqual(response.status_code, 201)
+        tournament = response.get_json()["tournament"]
+        self.assertEqual(tournament["status"], 0)
+        self.assertEqual(tournament["time"], "2099-01-01T12:30:00Z")
+        data = tournament["data"]
+        self.assertEqual(data["setting"]["RegionServer"], "EU")
+        self.assertEqual(data["setting"]["RegionCluster"], "EU")
+        self.assertEqual(data["image"], "https://cdn.example.com/tournament.png")
+        self.assertEqual(data["tournamentData"]["ImageUrl"], "https://cdn.example.com/tournament.png")
+        prize = data["prizeSetting"]["reward"][0]["items"][0]
+        self.assertEqual(prize["type"], "CURRENCY")
+        self.assertEqual(prize["typeInfo"], "gems")
+        self.assertEqual(prize["min"], 125)
+        self.assertEqual(prize["max"], 125)
+        self.assertEqual(len(data["maps"]), len(backend.ALL_MAPS))
+        self.assertEqual(tournament["RegionServer"], "EU")
+        self.assertEqual(tournament["PrizeSetting"]["reward"][0]["items"][0]["max"], 125)
+        self.assertEqual(tournament["ImageUrl"], "https://cdn.example.com/tournament.png")
+
+        login = self.client.post(
+            "/api/v1/userLogin", json={"provider": "device", "deviceId": "scheduled-panel-test-001"})
+        headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
+        signup = self.client.post(
+            "/api/v1/tournamentSignup", json={"tournamentId": tournament["id"]}, headers=headers)
+        self.assertEqual(signup.status_code, 400)
+        self.assertEqual(signup.get_json()["errorReference"], "registration_not_open")
+
+        with backend.app.app_context():
+            backend.db().execute(
+                "UPDATE tournaments SET time=?, registration_opens=? WHERE id=?",
+                ("2000-01-01T00:00:00Z", "2000-01-01T00:00:00Z", tournament["id"]))
+            backend.db().commit()
+        listing = self.client.post("/api/v2/tournamentGetList", json={}, headers=headers)
+        self.assertEqual(listing.status_code, 200)
+        scheduled = next(t for t in listing.get_json()["tournaments"] if t["id"] == tournament["id"])
+        self.assertEqual(scheduled["status"], 5)
+
+    def test_new_tournament_defaults_to_immediate_sa_and_appears_in_game_list(self):
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"preset": "classico", "name": "Immediate Panel Test", "rounds": 3},
+        )
+        self.assertEqual(response.status_code, 201)
+        tournament = response.get_json()["tournament"]
+        self.assertEqual(tournament["status"], 5)
+        self.assertEqual(tournament["RegionServer"], "SA")
+        self.assertLessEqual(
+            backend.parse_panel_datetime(tournament["time"]),
+            datetime.now(timezone.utc),
+        )
+
+        login = self.client.post(
+            "/api/v1/userLogin", json={"provider": "device", "deviceId": "immediate-panel-test-001"})
+        headers = {"Authorization": f"Bearer {login.get_json()['accessToken']}"}
+        listing = self.client.post("/api/v2/tournamentGetList", json={}, headers=headers)
+        self.assertEqual(listing.status_code, 200)
+        game_tournaments = listing.get_json()["tournaments"]
+        published = next(t for t in game_tournaments if t["id"] == tournament["id"])
+        self.assertEqual(published["status"], 5)
+        self.assertEqual(published["setting"]["RegionServer"], "SA")
+        requirements = published["data"]["tournament-data"]["invitation-setting"]["requirements"]
+        self.assertEqual(
+            requirements["custom-requirement"],
+            [{"@name": "server_region", "@value": "sa"}],
+        )
+
+    def test_classic_panel_publish_updates_existing_seed_without_duplicate(self):
+        before = self.client.get("/admin/api/tournaments").get_json()["tournaments"]
+        existing = next(t for t in before if t["name"] == "Torneio Clássico")
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"preset": "classico", "name": "Torneio Clássico", "region": "SA",
+                  "startAt": "2099-01-01T12:30:00Z", "gems": 40},
+        )
+        self.assertEqual(response.status_code, 200)
+        updated = response.get_json()["tournament"]
+        self.assertEqual(updated["id"], existing["id"])
+        self.assertTrue(response.get_json()["updated"])
+        after = self.client.get("/admin/api/tournaments").get_json()["tournaments"]
+        self.assertEqual(sum(t["name"] == "Torneio Clássico" for t in after),
+                         sum(t["name"] == "Torneio Clássico" for t in before))
+
+    def test_admin_create_rejects_unavailable_region_and_non_public_image_url(self):
+        bad_region = self.client.post(
+            "/admin/api/tournaments", json={"region": "NOT_A_REGION"})
+        self.assertEqual(bad_region.status_code, 400)
+        bad_image = self.client.post(
+            "/admin/api/tournaments", json={"region": "SA", "imageUrl": "javascript:alert(1)"})
+        self.assertEqual(bad_image.status_code, 400)
+
+    def test_panel_exposes_region_image_prize_and_datetime_controls(self):
+        response = self.client.get("/painel/")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        for control in ("/admin/api/regions", "id=\"region\"", "id=\"imageUrl\"",
+                        "id=\"gems\"", "id=\"startAt\"", "Publicar torneio clássico na Backbone"):
+            self.assertIn(control, html)
+
+    def test_admin_create_accepts_fourteen_rounds_and_end_time(self):
+        response = self.client.post(
+            "/admin/api/tournaments",
+            json={"name": "Teste 14 Rodadas", "rounds": 14,
+                  "region": "SA", "startAt": "2099-12-29T12:43:00Z",
+                  "endAt": "2099-12-29T13:10:00Z"},
+        )
+        self.assertEqual(response.status_code, 201)
+        tournament = response.get_json()["tournament"]
+        self.assertEqual(tournament["roundCount"], 14)
+        self.assertEqual(tournament["endAt"], "2099-12-29T13:10:00Z")
+
     def test_tournament_get_data_pascal_case_and_seeded_match(self):
         # Regressao do carregando infinito na escolha de mapa: o cliente le
         # Tournament em PascalCase (Phases/Rounds/HasAllDataLoaded/
@@ -98,6 +263,13 @@ class AuthRouteTests(unittest.TestCase):
         self.assertTrue(payload["UserActiveMatch"])
         self.assertTrue(payload["UserActiveMatch"]["GameSessions"])
         self.assertTrue(payload["UserActiveMatch"]["GameSessions"][0]["LevelId"])
+        matches = payload["UserMatches"]
+        self.assertEqual([m["RoundId"] for m in matches[:3]], [1, 2, 3])
+        self.assertEqual([m["GameSessions"][0]["LevelId"] for m in matches[:3]],
+                         ["level1_whirly", "level18_jungle", "level19_block"])
+        # Repetir GetData não pode duplicar partidas/sessões.
+        again = self.client.post("/api/v2/tournamentGetData", json={"tournamentId": tid}, headers=headers)
+        self.assertEqual([m["RoundId"] for m in again.get_json()["UserMatches"][:3]], [1, 2, 3])
 
     def test_health_advertises_external_login_route(self):
         response = self.client.get("/health")
@@ -226,6 +398,39 @@ class AuthRouteTests(unittest.TestCase):
             self.assertIn("attempts", debug.get_json())
         finally:
             backend.LOGIN_ONLY = original
+
+    def test_backbone_does_not_expose_photon_auth(self):
+        original_login = backend.LOGIN_ONLY
+        original_backbone = backend.BACKBONE_ONLY
+        backend.LOGIN_ONLY = False
+        backend.BACKBONE_ONLY = True
+        try:
+            self.assertEqual(self.client.get("/photon/auth").status_code, 404)
+            self.assertEqual(self.client.post("/photon/auth").status_code, 404)
+            self.assertEqual(self.client.get("/login").status_code, 404)
+            self.assertEqual(self.client.get("/debug/photon-auth").status_code, 404)
+        finally:
+            backend.LOGIN_ONLY = original_login
+            backend.BACKBONE_ONLY = original_backbone
+
+    def test_user_change_nick_persists_current_name_and_history(self):
+        login = self.client.post("/api/v1/userLogin", json={
+            "provider": "device", "deviceId": "test-device-nick-history-001",
+            "nickName": "Nome Inicial"})
+        self.assertEqual(login.status_code, 200)
+        access = login.get_json()["accessToken"]
+        changed = self.client.post(
+            "/api/v1/userChangeNick", json={"nickName": "Nome Atualizado"},
+            headers={"Authorization": f"Bearer {access}"})
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.get_json()["nick"], "Nome Atualizado")
+        with backend.app.app_context():
+            row = backend.db().execute(
+                "SELECT old_nick, new_nick, device_id FROM nick_history "
+                "WHERE user_id=? ORDER BY id DESC LIMIT 1",
+                (changed.get_json()["userId"],)).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(tuple(row), ("Nome Inicial", "Nome Atualizado", "test-device-nick-history-001"))
 
 
 if __name__ == "__main__":

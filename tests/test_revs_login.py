@@ -19,6 +19,8 @@ class RevsLoginTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         backend.app.config.update(TESTING=True)
+        backend.LOGIN_ONLY = True
+        backend.BACKBONE_ONLY = False
         cls.app = create_revs_app(backend.app)
         cls.client = cls.app.test_client()
 
@@ -40,7 +42,9 @@ class RevsLoginTests(unittest.TestCase):
         auth = self.client.get("/photon/auth", query_string={"jwt": jwt})
         self.assertEqual(auth.status_code, 200)
         self.assertEqual(auth.get_json()["ResultCode"], 1)
-        self.assertNotIn("POST /api/v2/tournamentGetList", data["routes"])
+        # As APIs de torneio entram pelo Login, mas são encaminhadas à Backbone;
+        # painel/admin continuam fora da superfície pública.
+        self.assertIn("POST /api/v2/tournamentGetList", data["routes"])
         self.assertEqual(self.client.post("/api/v2/tournamentGetList", json={}).status_code, 404)
         self.assertEqual(self.client.get("/admin/api/tournaments").status_code, 404)
         self.assertEqual(self.client.post("/api/v1/gameSessionCreate", json={}).status_code, 404)
@@ -75,10 +79,16 @@ class RevsLoginTests(unittest.TestCase):
             self.assertEqual(balances["gems"], 0)
 
     def test_shared_json_keeps_current_backend_url(self):
-        response = self.client.get("/Shared.json")
-        self.assertEqual(response.status_code, 200)
-        payload = response.get_json()
+        original = backend.LOGIN_ONLY
+        backend.LOGIN_ONLY = True
+        try:
+            response = self.client.get("/Shared.json")
+            self.assertEqual(response.status_code, 200)
+            payload = response.get_json()
+        finally:
+            backend.LOGIN_ONLY = original
         self.assertEqual(payload["BackendUrl"], "https://stumble-past-login.onrender.com")
+        self.assertIn("no-store", response.headers.get("Cache-Control", ""))
         photon = payload["PhotonSettings"]
         # Padrao SA: servidor sul-americano disponivel e Brasil mapeado p/ SA
         # (o usuario pediu o servidor SA p/ o torneio classico).
@@ -88,9 +98,17 @@ class RevsLoginTests(unittest.TestCase):
         self.assertIn("ASIA", [region["RegionCode"] for region in photon["PhotonRegions"]])
         self.assertIn("SA", [region["RegionCode"] for region in photon["PhotonRegions"]
                              if region["IsAvailable"]])
-        # Evento de teste visivel no hub (SharedGameEvent).
+        # Evento novo visivel no hub (SharedGameEvent).
         events = payload.get("GameEvents") or []
-        self.assertTrue(any(e.get("Id") == "EventoTesteSA" and e.get("Visible") for e in events))
+        self.assertTrue(any(e.get("Id") == "EventoLancamentoSA" and e.get("Visible") and e.get("ActiveOnRuntime") for e in events))
+
+    def test_game_event_join_is_available_in_login_only_mode(self):
+        response = self.client.post("/game-events/join/", json={"eventId": "EventoLancamentoSA"})
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["joined"])
+        self.assertEqual(payload["eventId"], "EventoLancamentoSA")
 
     def test_battle_pass_progress_persists_without_granting_purchase(self):
         device_id = f"revs-bp-{secrets.token_hex(8)}"
@@ -100,6 +118,8 @@ class RevsLoginTests(unittest.TestCase):
             first = login.get_json()
             self.assertEqual(first["User"]["BattlePass"]["experience"], 0)
             self.assertFalse(first["User"]["BattlePass"]["HasPurchased"])
+            self.assertEqual(first["User"]["BattlePass"]["PassID"], 72)
+            self.assertEqual(first["User"]["BattlePass"]["PremiumPassRewards"], [])
 
             update = self.client.post(
                 "/user/update",

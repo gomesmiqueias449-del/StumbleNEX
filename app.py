@@ -24,21 +24,28 @@ Painel (SEM token — liberado):
 
 Uso: PORT=8000 python3 app.py   # sem ADMIN_TOKEN
 """
-import base64, hashlib, hmac, json, os, re, secrets, sqlite3, time, uuid, string
+import base64, hashlib, hmac, json, os, re, secrets, sqlite3, sys, time, uuid, string
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, g, Response
+from urllib.parse import urlparse
+from urllib.request import Request as UrlRequest, urlopen
+from urllib.error import HTTPError, URLError
+
+import wheel
+import match
 
 # SERVICE_ROLE separa os dois servicos Render que rodam este mesmo codigo:
-#   SERVICE_ROLE=login     -> so login (sem torneio, sem painel, sem /photon/auth)
-#   SERVICE_ROLE=backbone  -> torneio/painel (comportamento completo, padrao)
-# O Photon fica no APK (libgztxx7): ela le o PhotonJwt da resposta de login e
-# configura o Custom Auth na conexao. Este backend so emite o JWT no login;
-# a validacao do Photon acontece no servico Photon (dashboard), nao aqui.
+#   SERVICE_ROLE=login     -> login + Custom Auth do Photon
+#   SERVICE_ROLE=backbone  -> somente torneio/painel, sem dependência de Photon Auth
+# O Photon fica no APK (libgztxx7): ele lê o PhotonJwt da resposta de login e
+# configura o Custom Auth na conexão. Somente o serviço Login valida esse JWT.
 SERVICE_ROLE = (os.environ.get("SERVICE_ROLE") or "backbone").strip().lower()
 LOGIN_ONLY = SERVICE_ROLE in ("login", "login-only", "auth") or \
     os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1", "true", "yes"}
 BACKBONE_ONLY = SERVICE_ROLE in ("backbone", "tournament", "torneio")
 PORT = int(os.environ.get("PORT", "8000"))
+BACKBONE_URL = (os.environ.get("BACKBONE_URL") or
+                "https://stumble-past-backbone.onrender.com").rstrip("/")
 DB = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "data.db"))
 SECRET = os.environ.get("AUTH_SECRET", "dev-secret-troque-em-producao")
 # Segredo do PhotonJwt (HS256). No Render, defina PHOTON_JWT_SECRET (ou LEAGUE_SALT).
@@ -66,12 +73,22 @@ REVS_LOGIN_ONLY = os.environ.get("REVS_LOGIN_ONLY", "").strip().lower() in {"1",
 # Contém PhotonSettings.PhotonAppIdMappers com o AppId do Photon do dono
 # (38243ef8-cd92-46b6-b3d1-e27a6a34959b) e a lista PhotonRegions completa.
 _SHARED_PATH = os.path.join(os.path.dirname(__file__), "Shared.json")
+_SHARED_LOGIN_PATH = os.path.join(os.path.dirname(__file__), "Shared.login.json")
 
 @app.route("/Shared.json", methods=["GET"])
 def shared_json():
     try:
-        with open(_SHARED_PATH, "rb") as f:
-            return Response(f.read(), mimetype="application/json")
+        # O Backbone deve receber somente a configuração base de torneios.
+        # O serviço login-only pode servir seu overlay de conteúdo sem alterar
+        # a configuração de torneios usada pelo Backbone.
+        shared_path = _SHARED_LOGIN_PATH if LOGIN_ONLY and os.path.exists(_SHARED_LOGIN_PATH) else _SHARED_PATH
+        with open(shared_path, "rb") as f:
+            response = Response(f.read(), mimetype="application/json")
+            # A rotação do Battle Pass e mapas podem mudar no backend; não deixe
+            # o Unity reutilizar indefinidamente um Shared.json vencido.
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            return response
     except Exception:
         return jsonify({"error": "Shared.json indisponivel"}), 404
 
@@ -109,6 +126,11 @@ def init_db():
       nick_hash INTEGER, provider TEXT NOT NULL, provider_key TEXT NOT NULL, email TEXT,
       password_hash TEXT, salt TEXT, device_id TEXT, created_at TEXT NOT NULL,
       UNIQUE(provider, provider_key));
+    CREATE TABLE IF NOT EXISTS nick_history(id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL, old_nick TEXT NOT NULL, new_nick TEXT NOT NULL,
+      old_nick_hash INTEGER, new_nick_hash INTEGER, device_id TEXT, changed_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_nick_history_user_changed
+      ON nick_history(user_id, changed_at DESC);
     CREATE TABLE IF NOT EXISTS battle_passes(user_id INTEGER PRIMARY KEY, pass_id INTEGER NOT NULL,
       pass_tokens INTEGER NOT NULL DEFAULT 0, has_purchased INTEGER NOT NULL DEFAULT 0,
       experience INTEGER NOT NULL DEFAULT 0, seconds_to_end INTEGER NOT NULL,
@@ -139,12 +161,55 @@ def init_db():
       tournament_id INTEGER, match_id INTEGER, user_id INTEGER, level_id TEXT,
       result TEXT, created_at TEXT);
     """)
+    # Migracao idempotente da roleta (carteira, itens, estado e giros).
+    wheel.create_tables(c)
+    match.create_tables(c)
     c.commit(); c.close()
 
 # ---------------------------------------------------------------- utils
 def now_iso(dt=None):
     dt = dt or datetime.now(timezone.utc)
     return dt.isoformat().replace("+00:00", "Z")
+
+def parse_panel_datetime(value):
+    """Converte ISO 8601 do painel para UTC; valores sem fuso são tratados como UTC."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Horário inválido. Selecione data e hora novamente.") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+def photon_region_options():
+    labels = {"SA": "América do Sul", "EU": "Europa", "ASIA": "Ásia",
+              "INW": "Índia Oeste", "US": "Estados Unidos", "USSC": "EUA Central"}
+    try:
+        with open(_SHARED_PATH, "r", encoding="utf-8") as f:
+            shared = json.load(f)
+        regions = shared.get("PhotonSettings", {}).get("PhotonRegions", [])
+        return [{"code": str(r.get("RegionCode", "")).upper(),
+                 "name": labels.get(str(r.get("RegionCode", "")).upper(), str(r.get("RegionCode", ""))),
+                 "available": bool(r.get("IsAvailable"))}
+                for r in regions if r.get("RegionCode") and r.get("IsAvailable")]
+    except (OSError, ValueError, TypeError):
+        return [{"code": "SA", "name": labels["SA"], "available": True}]
+
+def activate_scheduled_tournament(row):
+    """Ativa torneios agendados na primeira consulta da Backbone após o horário."""
+    if not row or row["status"] != 0 or not row["time"]:
+        return row
+    try:
+        start = parse_panel_datetime(row["time"])
+    except ValueError:
+        return row
+    if start and start <= datetime.now(timezone.utc):
+        db().execute("UPDATE tournaments SET status=5 WHERE id=? AND status=0", (row["id"],))
+        db().commit()
+        return get_tournament(row["id"])
+    return row
 
 def hash_pw(password, salt=None):
     salt = salt or secrets.token_hex(16)
@@ -193,8 +258,18 @@ def battle_pass_for_user(user_id):
     if row is None:
         seconds = int(os.environ.get("BATTLE_PASS_SECONDS_TO_END", "904064"))
         db().execute(
-            "INSERT INTO battle_passes(user_id,pass_id,pass_tokens,has_purchased,experience,seconds_to_end,updated_at) VALUES (?,?,?,?,?,?,?)",
-            (user_id, int(os.environ.get("BATTLE_PASS_ID", "72")), 0, 0, 0, seconds, now_iso()))
+            """INSERT INTO battle_passes
+            (user_id,pass_id,pass_tokens,has_purchased,experience,seconds_to_end,
+             premium_pass_rewards,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
+            (user_id, int(os.environ.get("BATTLE_PASS_ID", "72")), 0, 0, 0, seconds, "[]", now_iso()))
+        db().commit()
+        row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
+    elif row["pass_id"] == 14:
+        # Remoção do passe personalizado: preserva XP, mas revoga a compra e
+        # limpa as recompensas que foram injetadas no estado da conta.
+        db().execute("""UPDATE battle_passes SET pass_id=?, has_purchased=0,
+            premium_pass_rewards='[]', updated_at=? WHERE user_id=?""",
+            (int(os.environ.get("BATTLE_PASS_ID", "72")), now_iso(), user_id))
         db().commit()
         row = db().execute("SELECT * FROM battle_passes WHERE user_id=?", (user_id,)).fetchone()
     free = json.loads(row["free_pass_rewards"] or "[]")
@@ -243,6 +318,11 @@ def auth_response(row, device_id, is_new=False):
     acc = make_access(row["id"], device_id); ref = make_refresh(row["id"], device_id)
     exp = datetime.fromtimestamp(acc["exp"], timezone.utc).isoformat().replace("+00:00","Z")
     tok = json.dumps(acc)
+    _battle_pass = battle_pass_for_user(row["id"])
+    _user = public_user(row)
+    _user.update({"BattlePass": _battle_pass, "battlePass": _battle_pass,
+                  "HasBattlePass": bool(_battle_pass.get("HasPurchased")),
+                  "hasBattlePass": bool(_battle_pass.get("hasPurchased"))})
     # PhotonJwt (HS256, mesmo formato do login legado): o cliente usa esse
     # token no AuthenticationValues do Photon (Custom Auth). Sem ele, a
     # conexão Photon é recusada e a partida não inicia.
@@ -253,7 +333,10 @@ def auth_response(row, device_id, is_new=False):
             "expires_in": ACCESS_TTL, "deviceId": device_id, "DeviceId": device_id,
             "PhotonJwt": _photon_jwt, "photonJwt": _photon_jwt,
             "nick": row["nick"], "nickName": row["nick"], "nickNameHash": row["nick_hash"],
-            "isNewUser": is_new, "createNewUser": is_new, "user": public_user(row), "userData": public_user(row)}
+            "BattlePass": _battle_pass, "battlePass": _battle_pass,
+            "HasBattlePass": bool(_battle_pass.get("HasPurchased")),
+            "hasBattlePass": bool(_battle_pass.get("hasPurchased")),
+            "isNewUser": is_new, "createNewUser": is_new, "user": _user, "userData": _user}
 
 def bearer():
     a = request.headers.get("Authorization", "")
@@ -272,6 +355,10 @@ def bearer():
                                 (_dev,)).fetchone()
             if _row: return {"sub": _row["id"], "deviceId": _row["device_id"]}
         return p
+    # PhotonJwt so pertence ao servico Login: a Backbone nao depende do
+    # Photon Auth e nao valida esse token.
+    if not LOGIN_ONLY:
+        return None
     # PhotonJwt (HS256) do /user/login: o cliente v0.46 usa esse token como
     # Bearer no /user/inventory/selection. Sem reconhecê-lo, a seleção cai
     # no fallback anônimo (userId 0) e o cliente para depois da seleção.
@@ -300,32 +387,73 @@ def require_admin():
 # ---------------------------------------------------------------- login (mesmas rotas)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+def _login_sources(data):
+    """Retorna o payload e wrappers de credenciais conhecidos, sem registrar valores."""
+    if not isinstance(data, dict):
+        return []
+    sources = [data]
+    wrappers = {"parameters", "credentials", "authdata", "userdata", "user", "payload", "data"}
+    index = 0
+    while index < len(sources) and index < 12:
+        source = sources[index]
+        index += 1
+        for key, value in source.items():
+            normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
+            if normalized in wrappers and isinstance(value, dict) and value not in sources:
+                sources.append(value)
+    return sources
+
+def _login_value(data, *names):
+    wanted = {re.sub(r"[^a-z0-9]", "", name.casefold()) for name in names}
+    for source in _login_sources(data):
+        for key, value in source.items():
+            if re.sub(r"[^a-z0-9]", "", str(key).casefold()) in wanted and value not in (None, ""):
+                return value
+    return None
+
+def _login_request_body():
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict):
+        return payload
+    if request.form:
+        return request.form.to_dict()
+    raw = request.get_data(cache=True, as_text=True)
+    if raw:
+        try:
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                return payload
+        except (TypeError, ValueError):
+            pass
+        from urllib.parse import parse_qs
+        parsed = parse_qs(raw, keep_blank_values=False)
+        if parsed:
+            return {key: values[-1] for key, values in parsed.items() if values}
+    return {}
+
 def validate_provider(data):
-    provider = (data.get("provider") or data.get("providerName") or "").strip()
-    params = data.get("parameters") or data
+    provider = str(_login_value(data, "provider", "providerName", "authenticationProvider", "authProvider") or "").strip()
     # Cliente 0.46 pode chamar userLoginExternal so com o token/identidade
     # que ja tem (sem provider/uniqueId): os logs da Backbone mostravam 400
     # repetido a cada poucos segundos e o jogo nunca saia do retry, nao
     # chegando nem no torneio. Aceita token, deviceId ou uniqueId curto como
     # credencial de dispositivo (mesmo contrato do userLogin), em vez de 400.
     if not provider:
-        _tok = str(params.get("accessToken") or params.get("token") or data.get("accessToken") or data.get("token") or "")
+        _tok = str(_login_value(data, "accessToken", "token") or "")
         _p = verify_access(_tok) if _tok else None
         if _p and _p.get("deviceId"):
             return "device", hashlib.sha256(str(_p["deviceId"]).encode()).hexdigest(), None, None
-        _any = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
-                   or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+        _any = str(_login_value(data, "uniqueId", "deviceId") or "")
         if _any:
             return "device", hashlib.sha256(_any.encode()).hexdigest(), None, None
     if not provider:
-        provider = "email" if params.get("email") else "anonym"
+        provider = "email" if _login_value(data, "email") else "anonym"
     p = provider.lower()
     if p in ("anonym", "anonymous"):
-        uid = str(params.get("uniqueId") or data.get("uniqueId") or "")
+        uid = str(_login_value(data, "uniqueId") or "")
         if not (64 <= len(uid) <= 450):
             # Sem uniqueId longo, mas com deviceId: login de dispositivo do jogo.
-            _dev = str(params.get("deviceId") or params.get("DeviceId")
-                       or data.get("deviceId") or data.get("DeviceId") or uid or "")
+            _dev = str(_login_value(data, "deviceId") or uid or "")
             if _dev:
                 return "device", hashlib.sha256(_dev.encode()).hexdigest(), None, None
             raise ValueError("For anonym login 'uniqueId' must be between 64 and 450 characters.")
@@ -334,35 +462,36 @@ def validate_provider(data):
     # "device"/"Device"/"deviceId" etc. e a credencial em uniqueId/deviceId.
     # Sem aceitar isso, o jogo fica preso esperando na tela de login.
     if p in ("device", "deviceid", "android", "guest"):
-        uid = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
-                  or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+        uid = str(_login_value(data, "uniqueId", "deviceId") or "")
         if uid:
             return "device", hashlib.sha256(uid.encode()).hexdigest(), None, None
     # Fallback: qualquer provider desconhecido com uniqueId/deviceId presente
     # (o jogo oficial manda o id do aparelho nesses campos).
-    _uid = str(params.get("uniqueId") or params.get("deviceId") or params.get("DeviceId")
-               or data.get("uniqueId") or data.get("deviceId") or data.get("DeviceId") or "")
+    _uid = str(_login_value(data, "uniqueId", "deviceId") or "")
     if _uid and p not in ("email",):
         return "device", hashlib.sha256(_uid.encode()).hexdigest(), None, None
     if p == "email":
-        email = str(params.get("email") or data.get("email") or "").strip().lower()
-        password = str(params.get("password") or data.get("password") or "")
+        email = str(_login_value(data, "email") or "").strip().lower()
+        password = str(_login_value(data, "password") or "")
         if not email: raise ValueError("Email cannot be null or empty.")
         if not EMAIL_RE.match(email): raise ValueError("Provided email is not in valid format.")
         if not password: raise ValueError("Password cannot be null or empty.")
         if len(password) < 6: raise ValueError("Password must be at least 6 character long.")
         return "email", hashlib.sha256(email.encode()).hexdigest(), email, password
-    for k in ("externalId","userId","id","idToken","authCode","userGPGSId","userGPGSIdToken",
-              "userSteamId","userSteamAuthCode","userGCId","userSessionTicket","userPlayfabId","uniqueId"):
-        if params.get(k): return p, str(params[k]), None, None
+    for k in ("externalId", "userId", "id", "idToken", "authCode", "userGPGSId", "userGPGSIdToken",
+              "userSteamId", "userSteamAuthCode", "userGCId", "userSessionTicket", "userPlayfabId", "uniqueId"):
+        value = _login_value(data, k)
+        if value: return p, str(value), None, None
     raise ValueError(f"Unsupported or missing credentials for provider '{provider}'.")
 
 def login_core(data, require_existing):
     try: provider, key, email, password = validate_provider(data)
     except ValueError as e: return err(400, str(e), "invalid_login_params", 400)
-    create_new = data.get("createNewUser", True)
-    nick = (data.get("nickName") or data.get("nick") or "Player").strip() or "Player"
-    device_id = str(data.get("deviceId") or request.headers.get("X-Device-Id") or uuid.uuid4().hex)
+    create_new = _login_value(data, "createNewUser")
+    if create_new is None:
+        create_new = True
+    nick = str(_login_value(data, "nickName", "nick") or "Player").strip() or "Player"
+    device_id = str(_login_value(data, "deviceId") or request.headers.get("X-Device-Id") or uuid.uuid4().hex)
     row = db().execute("SELECT * FROM users WHERE provider=? AND provider_key=?", (provider, key)).fetchone()
     is_new = False
     if row is None:
@@ -394,7 +523,7 @@ def user_login_external():
     # Compatibilidade com o cliente 0.46: o backbone solicita esta rota antes
     # das operações de torneio. Reutiliza exatamente o mesmo contrato e
     # validação de credenciais do userLogin; não cria um caminho de bypass.
-    return login_core(request.get_json(silent=True) or {}, False)
+    return login_core(_login_request_body(), False)
 
 # ---------------------------------------------------------------- login da lib (libgztxx7.so)
 # A lib nativa do mod chama POST /user/login {"DeviceId": "..."} e espera
@@ -438,7 +567,66 @@ def verify_photon_jwt(token):
     except Exception:
         return None
 
-def legacy_user(row, device_id):
+def _shared_path():
+    return _SHARED_LOGIN_PATH if os.path.exists(_SHARED_LOGIN_PATH) else _SHARED_PATH
+
+_COSMETIC_CATALOG_CACHE_KEY = None
+_COSMETIC_CATALOG_CACHE = None
+
+def _cosmetic_catalog():
+    """IDs publicados no Shared do Login, cacheados por versão do arquivo."""
+    global _COSMETIC_CATALOG_CACHE_KEY, _COSMETIC_CATALOG_CACHE
+    path = _shared_path()
+    stat = os.stat(path)
+    key = (path, stat.st_mtime_ns, stat.st_size)
+    if key != _COSMETIC_CATALOG_CACHE_KEY:
+        with open(path, "r", encoding="utf-8") as handle:
+            shared = json.load(handle)
+        sources = {
+            "SKIN": ("Skins_v4", "SkinID"),
+            "EMOTE": ("Emotes_v2", "ID"),
+            "ANIMATION": ("Animations_v2", "ID"),
+            "FOOTSTEPS": ("Footsteps_v2", "ID"),
+        }
+        _COSMETIC_CATALOG_CACHE = {
+            item_type: sorted({row.get(field) for row in shared.get(section, [])
+                               if isinstance(row.get(field), str) and row.get(field)})
+            for item_type, (section, field) in sources.items()
+        }
+        _COSMETIC_CATALOG_CACHE_KEY = key
+    return _COSMETIC_CATALOG_CACHE
+
+def default_balances():
+    if REVS_LOGIN_ONLY:
+        return {"coins": 500, "gems": 500, "remove_ads": 0, "dust": 0, "aec": 0}
+    return {"coins": 10000, "gems": 0, "remove_ads": 0, "dust": 0, "aec": 0}
+
+def _balance_entry(name, amount, last_given, seconds=0, max_amount=0, since=0):
+    return {"Amount": int(amount), "Name": name, "SecondsPerUnit": seconds, "MaxAmount": max_amount,
+            "SecondsSince": since, "name": name, "amount": int(amount), "secondsPerUnit": seconds,
+            "maxAmount": max_amount, "secondsSince": since, "lastGiven": last_given}
+
+def user_balances(row):
+    """Carteira persistida (SQLite) + giros calculados pelo servidor."""
+    conn = db()
+    wheel.ensure_wallet(conn, row["id"], default_balances())
+    conn.commit()
+    amounts = wheel.wallet_amounts(conn, row["id"])
+    try:
+        config = wheel.load_config(_shared_path())
+        free, ad = wheel.wheel_balances(conn, row["id"], config)
+        free_max, ad_max, cooldown = config.free_max, config.ad_max, config.ad_cooldown
+    except (OSError, ValueError, TypeError, KeyError):
+        free, ad, free_max, ad_max, cooldown = 1, 16, 1, 16, 900
+    created = row["created_at"]
+    last_spin = wheel.latest_spin_time(conn, row["id"]) or created
+    order = ["coins", "gems", "remove_ads", "dust", "aec"] + sorted(set(amounts) - {"coins", "gems", "remove_ads", "dust", "aec"})
+    entries = [_balance_entry(name, amounts.get(name, 0), created) for name in order]
+    entries.append(_balance_entry("default_free_spins", free, last_spin, 0, free_max))
+    entries.append(_balance_entry("default_free_ad_spins", ad, last_spin, cooldown, ad_max))
+    return entries
+
+def legacy_user(row, device_id, rewards=None):
     created = row["created_at"]; nick = row["nick"] or "PastPlayer"
     # Contrato real do APK 0.46 (global-metadata v27, typeDef User=11933):
     # propriedades PascalCase com tipos fixos; PhotonJwt fica DENTRO do User.
@@ -448,17 +636,19 @@ def legacy_user(row, device_id):
     # mantidas como extras (a lib nativa as lê pelo token; Newtonsoft ignora
     # extras no cliente Unity).
     _photon_jwt = make_photon_jwt(_stumble_id(row["id"], device_id), device_id, nick)
-    _coins_amount = 500 if REVS_LOGIN_ONLY else 10000
-    _gems_amount = 500 if REVS_LOGIN_ONLY else 0
-    _balances = [
-        {"Amount": _coins_amount, "Name": "coins", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "coins", "amount": _coins_amount, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
-        {"Amount": _gems_amount, "Name": "gems", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "gems", "amount": _gems_amount, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
-        {"Amount": 0, "Name": "remove_ads", "SecondsPerUnit": 0, "MaxAmount": 0, "SecondsSince": 0,
-         "name": "remove_ads", "amount": 0, "secondsPerUnit": 0, "maxAmount": 0, "secondsSince": 0, "lastGiven": created},
-    ]
+    _balances = user_balances(row)
+    conn = db()
+    if LOGIN_ONLY or REVS_LOGIN_ONLY:
+        wheel.unlock_catalog_inventory(conn, row["id"], _cosmetic_catalog())
+        conn.commit()
+    _inventory = wheel.inventory(conn, row["id"]); conn.commit()
+    _skins = _inventory.get("SKIN") or ["SKIN1", "SKIN2"]
+    _rewards = list(rewards or [])
+    _settings = {"FriendIsOnlinePush": True, "InvitedToPartyPush": True,
+                 "PartyInviteInGameToastNotification": True, "PartyInviteToastNotification": True}
     _battle_pass = battle_pass_for_user(row["id"])
+    # Progresso de partidas (match.py): trofeus, coroas, XP e rating persistidos.
+    _prog = match.progress_values(db(), row["id"])
     # Sem campo "color": COLOR1 não existe no Shared.json (0 ocorrências) e
     # o cliente travava em "Entrando..." logo após /user/inventory/selection.
     _equipped = {"skin": "SKIN1", "animation": "animation1",
@@ -468,32 +658,45 @@ def legacy_user(row, device_id):
         # --- Campos PascalCase esperados pelo cliente 0.46 (modelo User) ---
         "RewardHash": "", "Id": row["id"],
         "StumbleId": _stumble_id(row["id"], device_id), "DeviceId": device_id,
-        "Username": nick, "Country": "BR", "Region": "EU",
+        "Username": nick, "Country": "BR", "Region": "SA",
         "Token": _legacy_token(row["id"], device_id), "Version": "0.46", "VersionResult": "",
-        "Friends": [], "Skins": ["SKIN1", "SKIN2"], "SkinVariants": [], "Rewards": [],
+        "Friends": [], "Skins": _skins, "SkinVariants": [], "Rewards": _rewards,
+        "RewardID": "deprecated", "LastLuckySpin": wheel.latest_spin_time(db(), row["id"]) or created,
+        "Settings": _settings, "MyOwnCode": "",
         "Balances": _balances, "Created": created, "LastLogin": created,
-        "SkillRating": 0, "Crowns": 0, "HiddenRating": 0, "Experience": 0,
+        "SkillRating": _prog["skill_rating"], "Crowns": _prog["crowns"], "HiddenRating": 0,
+        "Experience": _prog["experience"], "Trophies": _prog["trophies"], "trophies": _prog["trophies"],
         "NewsVersion": 0, "AvailableNewsVersion": 0, "LatestNewsIdBackend": 0,
-        "Emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
-        "Animations": ["animation1"], "Footsteps": ["footsteps_smoke"],
-        "HasBattlePass": False, "PassTokens": 0, "FreePassRewards": [], "PremiumPassRewards": [],
+        "Emotes": _inventory.get("EMOTE") or [],
+        "Animations": _inventory.get("ANIMATION") or ["animation1"],
+        "Footsteps": _inventory.get("FOOTSTEPS") or ["footsteps_smoke"],
+        # O cliente 0.46 desserializa estes campos legados antes de abrir o
+        # lobby. As recompensas completas continuam no Shared.json e no
+        # objeto BattlePass; manter as listas legadas simples evita travar a
+        # tela de login em builds que esperam arrays vazios nesse contrato.
+        "HasBattlePass": False,
+        "PassTokens": _battle_pass["PassTokens"],
+        "FreePassRewards": [], "PremiumPassRewards": [],
         "KidFriendlyMode": 0, "TermsOfServiceAccepted": True, "SegmentedFeaturesEnabled": [],
-        "BattlePass": _battle_pass, "SecondsSinceCreated": 0, "RewardID": "",
+        "BattlePass": _battle_pass, "SecondsSinceCreated": 0,
         "PhotonJwt": _photon_jwt,
         # --- Legado (lib nativa / builds antigas): mantido por compatibilidade ---
         "_id": hashlib.sha256(f"oid:{row['id']}".encode()).hexdigest()[:24],
         "id": row["id"], "deviceId": device_id,
         "stumbleId": _stumble_id(row["id"], device_id),
-        "username": nick, "country": "BR", "region": "EU",
+        "username": nick, "country": "BR", "region": "SA",
         "token": _legacy_token(row["id"], device_id),
         "version": "0.46", "createdAt": created, "lastLogin": created,
-        "newsVersion": 0, "skillRating": 0, "experience": 0, "crowns": 0,
+        "newsVersion": 0, "skillRating": _prog["skill_rating"], "experience": _prog["experience"],
+        "crowns": _prog["crowns"],
         "hiddenRating": 0, "isBanned": False,
         "friends": [], "sentFriendRequests": [], "receivedFriendRequests": [],
-        "skins": ["SKIN1", "SKIN2"],
-        "emotes": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
-        "animations": ["animation1"], "footsteps": ["footsteps_smoke"],
-        "hasBattlePass": False, "passTokens": 0, "freePassRewards": [], "premiumPassRewards": [],
+        "skins": _skins,
+        "emotes": _inventory.get("EMOTE") or [],
+        "animations": _inventory.get("ANIMATION") or ["animation1"], "footsteps": _inventory.get("FOOTSTEPS") or ["footsteps_smoke"],
+        "hasBattlePass": False,
+        "passTokens": _battle_pass["passTokens"],
+        "freePassRewards": [], "premiumPassRewards": [],
         "balances": _balances,
         "availableNewsVersion": 0, "latestNewsIdBackend": 0,
         "battlePass": _battle_pass,
@@ -501,7 +704,8 @@ def legacy_user(row, device_id):
         "xpRoad": {"userId": row["id"], "xpRoadId": 0, "lastClaimedLevel": 1, "isVeteran": True, "claimedRewardsIds": [], "hasBeenEnabled": True, "currentLevelCap": 70, "isOnboarding": False, "onboardingFeaturesUnlocked": []},
         "userFlags": {"hasUsedFreeNameChange": False, "hasCoinConversionPopupShown": False, "hasCoinConversionCompleted": False},
         "offerSequenceState": [],
-        "userProfile": {"userId": row["id"], "userName": nick, "country": "BR", "trophies": 0, "crowns": 0, "experience": 0, "hiddenRating": 0, "isOnline": True, "lastSeenDate": created, "skin": "SKIN1"},
+        "userProfile": {"userId": row["id"], "userName": nick, "country": "BR",
+                        "trophies": _prog["trophies"], "crowns": _prog["crowns"], "experience": _prog["experience"], "hiddenRating": 0, "isOnline": True, "lastSeenDate": created, "skin": "SKIN1"},
         "featureFlags": [],
         "googleId": "", "facebookId": "", "appleId": "", "scopelyId": "", "steamTicket": "",
         "equippedCosmetics": _equipped,
@@ -648,6 +852,27 @@ def legacy_news_getall():
     app.logger.info("news-getall authenticated_user=%s", bool(row))
     return jsonify([])
 
+@app.route("/game-events/join/", methods=["POST"])
+@app.route("/game-events/join", methods=["POST"])
+def legacy_game_event_join():
+    """Confirma adesão ao evento antes de o cliente abrir a partida Photon.
+
+    O cliente 0.46 fica na tela de seleção de mapas quando esta chamada
+    responde 404. Esta rota confirma apenas o estado de adesão; não cria
+    salas nem substitui o fluxo Photon Realtime/Quantum.
+    """
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    row, _dev = _resolve_legacy_user(payload)
+    event_id = (payload.get("eventId") or payload.get("gameEventId") or
+                payload.get("GameEventId") or payload.get("id") or
+                payload.get("Id") or "EventoLancamentoSA")
+    app.logger.info("game-event-join event=%s authenticated_user=%s", event_id, bool(row))
+    return jsonify({"success": True, "joined": True, "isJoined": True,
+                    "eventId": event_id, "gameEventId": event_id,
+                    "userId": row["id"] if row else 0})
+
 @app.route("/user/update", methods=["POST"])
 def legacy_user_update():
     # Cliente chama no lobby (16:15:50Z, 404). Sem modelo tipado confirmado
@@ -746,24 +971,24 @@ def _verify_photon_common():
 
 @app.route("/photon/auth", methods=["GET", "POST"])
 def photon_auth():
-    # Liberado nos DOIS servicos de proposito: a Custom Authentication URL
-    # do painel Photon e um unico endereco. Se ela apontar para o servico
-    # de login e o endpoint responder 404, o Photon nao autentica ninguem
-    # e o jogo cai na tela de erro/desconectado ao criar sala ou partida.
-    # A validacao e stateless (so assinatura HS256 + expiracao), entao o
-    # login pode validar o PhotonJwt que ele mesmo emitiu sem banco.
+    # Custom Auth pertence somente ao serviço Login. A Backbone não deve
+    # validar nem depender do Photon; o cliente chama a URL do Login.
+    if not LOGIN_ONLY:
+        return jsonify({"error": "photon_auth_login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/login", methods=["GET", "POST"])
 def login_alias():
     # alias usado por algumas builds (LOGIN FIX das backends públicas)
+    if not LOGIN_ONLY:
+        return jsonify({"error": "photon_auth_login_only"}), 404
     return _verify_photon_common()
 
 @app.route("/debug/photon-auth", methods=["GET"])
 def debug_photon_auth():
-    # Diagnostico da conexao Photon: ultimas chamadas do servidor do Photon
-    # ao /photon/auth DESTA instancia. Liberado nos dois servicos para
-    # descobrir para qual URL o painel esta apontando.
+    # Diagnóstico disponível somente no serviço Login, que hospeda o Custom Auth.
+    if not LOGIN_ONLY:
+        return jsonify({"error": "photon_auth_login_only"}), 404
     return jsonify({"attempts": list(reversed(_PHOTON_AUTH_ATTEMPTS))})
 
 @app.route("/api/v1/userConnect", methods=["POST"])
@@ -811,6 +1036,10 @@ def change_nick():
     nick = (d.get("nickName") or d.get("nick") or d.get("NickName") or d.get("Nick")
             or d.get("newNickName") or d.get("newNick") or "").strip()
     if not nick: return err(400, "User nickname cannot be null or empty. Please enter valid nickname.", "invalid_nick", 400)
+    conn = db()
+    current = conn.execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
+    if not current:
+        return err(404, "User not found.", "user_not_found", 404)
     # O hash vai no campo que o cliente enviou: se ele mandou um
     # preferredNickHash, o jogo passa a se identificar por ele (Photon).
     # Sem hash valido, usa o hash calculado do novo nome.
@@ -818,10 +1047,19 @@ def change_nick():
         pref_hash = int(d.get("preferredNickHash") or d.get("PreferredNickHash") or 0)
     except (TypeError, ValueError):
         pref_hash = 0
-    db().execute("UPDATE users SET nick=?, nick_hash=? WHERE id=?",
-                 (nick, pref_hash or nick_hash(nick), p["sub"])); db().commit()
-    row = db().execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
-    if not row: return err(404, "User not found.", "user_not_found", 404)
+    new_hash = pref_hash or nick_hash(nick)
+    # Alteração idempotente: não cria histórico duplicado quando o cliente
+    # repete a mesma chamada durante uma reconexão.
+    if current["nick"] != nick or int(current["nick_hash"] or 0) != new_hash:
+        conn.execute("UPDATE users SET nick=?, nick_hash=? WHERE id=?",
+                     (nick, new_hash, p["sub"]))
+        conn.execute("""INSERT INTO nick_history
+            (user_id, old_nick, new_nick, old_nick_hash, new_nick_hash, device_id, changed_at)
+            VALUES (?,?,?,?,?,?,?)""",
+            (p["sub"], current["nick"], nick, current["nick_hash"], new_hash,
+             p.get("deviceId") or current["device_id"] or "", now_iso()))
+        conn.commit()
+    row = conn.execute("SELECT * FROM users WHERE id=?", (p["sub"],)).fetchone()
     # Responder com o MESMO formato completo do userGet (inclui
     # lastSynch/quests/tiles/layouts/BattlePass). So o public_user cru
     # fazia a tela de perfil nao atualizar o nome na hora, mesmo com o
@@ -852,12 +1090,49 @@ def porter():
 # Torneio/painel/GameSession so existem na Backbone (SERVICE_ROLE=backbone).
 _BACKBONE_PREFIXES = ("/api/v1/tournament", "/api/v2/tournament",
                       "/api/v1/gameSession", "/admin/", "/painel")
+_LOGIN_ONLY_PATHS = ("/photon/auth", "/login", "/debug/photon-auth")
+_LOGIN_ONLY_PREFIXES = ("/economy/",) + match.LOGIN_ONLY_PREFIXES
+_LOGIN_ONLY_PATHS_ALL = _LOGIN_ONLY_PATHS + match.LOGIN_ONLY_PATHS
+
+def proxy_tournament_request():
+    """Encaminha somente APIs de torneio/sessão ao serviço Backbone."""
+    if app.testing:
+        return jsonify({"errorCode": 404, "errorReference": "login_only"}), 404
+    target = BACKBONE_URL + request.full_path.rstrip("?")
+    headers = {}
+    for key in ("Authorization", "Content-Type", "Accept", "User-Agent"):
+        value = request.headers.get(key)
+        if value:
+            headers[key] = value
+    outgoing = UrlRequest(target, data=request.get_data(cache=True) or None,
+                          headers=headers, method=request.method)
+    try:
+        with urlopen(outgoing, timeout=25) as upstream:
+            body = upstream.read()
+            content_type = upstream.headers.get("Content-Type", "application/json")
+            return Response(body, status=upstream.status, content_type=content_type)
+    except HTTPError as exc:
+        body = exc.read()
+        content_type = exc.headers.get("Content-Type", "application/json")
+        return Response(body, status=exc.code, content_type=content_type)
+    except (URLError, TimeoutError) as exc:
+        app.logger.error("backbone proxy failed path=%s error=%s", request.path, exc)
+        return jsonify({"errorCode": 503, "errorMessage": "Backbone indisponível.",
+                        "errorReference": "backbone_proxy_unavailable"}), 503
 
 @app.before_request
 def _login_only_guard():
     if LOGIN_ONLY and request.path.startswith(_BACKBONE_PREFIXES):
+        if not app.testing and request.path.startswith(("/api/v1/tournament", "/api/v2/tournament", "/api/v1/gameSession")):
+            return proxy_tournament_request()
         return jsonify({"errorCode": 404,
                         "errorMessage": "Este servico e so login. Torneio fica na Backbone.",
+                        "errorReference": "login_only"}), 404
+    # Backbone: Photon Auth, /login e economia (roleta) pertencem somente ao
+    # servico Login. Nao existe dependencia de Photon Auth na Backbone.
+    if not LOGIN_ONLY and (request.path in _LOGIN_ONLY_PATHS_ALL
+                           or request.path.startswith(_LOGIN_ONLY_PREFIXES)):
+        return jsonify({"errorCode": 404, "errorMessage": "Rota disponivel apenas no servico Login.",
                         "errorReference": "login_only"}), 404
     return None
 
@@ -870,6 +1145,8 @@ def tournament_json(row, user_id=None, full=True):
     if user_id:
         signed = db().execute("SELECT 1 FROM tournament_signups WHERE tournament_id=? AND user_id=?",
                               (row["id"], user_id)).fetchone() is not None
+    tournament_setting = data.get("setting") or data.get("Setting") or {}
+    prize_setting = data.get("prizeSetting") or data.get("PrizeSetting") or {"reward": []}
     out = {
         "id": row["id"], "tournamentId": row["id"], "Id": row["id"],
         "name": row["name"], "tournamentName": row["name"], "Name": row["name"],
@@ -892,8 +1169,16 @@ def tournament_json(row, user_id=None, full=True):
         "isAdministrator": bool(row["is_admin"]), "isAdministratorUser": bool(row["is_admin"]),
         "sponsorName": data.get("sponsorName",""), "sponsorImageUrl": data.get("sponsorImageUrl",""),
         "image": data.get("image",""), "icon": data.get("icon",""), "themeColor": data.get("themeColor",""),
+        "imageUrl": data.get("imageUrl", data.get("image", "")),
+        "ImageUrl": data.get("ImageUrl", data.get("image", "")),
+        "IconUrl": data.get("IconUrl", data.get("icon", "")),
+        "setting": tournament_setting, "Setting": tournament_setting,
+        "regionServer": tournament_setting.get("regionServer", tournament_setting.get("RegionServer", "")),
+        "regionCluster": tournament_setting.get("regionCluster", tournament_setting.get("RegionCluster", "")),
+        "prizeSetting": prize_setting, "PrizeSetting": prize_setting,
         "streamUrl": data.get("streamUrl",""), "highlightsUrl": data.get("highlightsUrl",""),
         "cashTournament": data.get("cashTournament", False), "cashStatus": data.get("cashStatus", 0),
+        "endAt": data.get("endAt", ""), "EndAt": data.get("EndAt", data.get("endAt", "")),
         "signedUp": signed, "isSignedUp": signed,
         "userPosition": None, "userParty": None, "userMatches": [], "bracketMatches": [],
         "data": data,
@@ -919,6 +1204,10 @@ def tournament_json(row, user_id=None, full=True):
         "IsAdministrator": bool(row["is_admin"]),
         "SponsorName": data.get("sponsorName", ""), "SponsorImageUrl": data.get("sponsorImageUrl", ""),
         "TournamentName": row["name"], "ImageUrl": data.get("image", ""), "IconUrl": data.get("icon", ""),
+        "Setting": tournament_setting,
+        "RegionServer": tournament_setting.get("RegionServer", tournament_setting.get("regionServer", "")),
+        "RegionCluster": tournament_setting.get("RegionCluster", tournament_setting.get("regionCluster", "")),
+        "PrizeSetting": prize_setting,
         "ThemeColor": data.get("themeColor", ""), "StreamUrl": data.get("streamUrl", ""),
         "HighlightsUrl": data.get("highlightsUrl", ""),
         "CashTournament": data.get("cashTournament", False), "CashStatus": data.get("cashStatus", 0),
@@ -935,6 +1224,40 @@ def tournament_json(row, user_id=None, full=True):
 def get_tournament(tid):
     return db().execute("SELECT * FROM tournaments WHERE id=?", (tid,)).fetchone()
 
+# Seeds the first three tournament rounds with Photon-facing match/session
+# contracts. This only publishes metadata and GameSessions; Photon still creates
+# and owns the actual rooms/matchmaking flow.
+def ensure_round_matches(row, user_id, max_rounds=3):
+    if row["status"] != 5:
+        return
+    existing = db().execute(
+        "SELECT round_id FROM tournament_matches WHERE tournament_id=? AND users LIKE ?",
+        (row["id"], f'%"userId": {user_id}%')).fetchall()
+    existing_rounds = {int(x["round_id"]) for x in existing}
+    count = min(int(row["round_count"] or 0), max_rounds)
+    if count <= 0:
+        return
+    me = db().execute("SELECT nick FROM users WHERE id=?", (user_id,)).fetchone()
+    user = [{"userId": user_id, "UserId": user_id,
+             "nick": me["nick"] if me else "Player",
+             "Nick": me["nick"] if me else "Player"}]
+    # These IDs are present in RoundLevels_v2 for Android and allowed in rounds 1–3.
+    valid_levels = {1: "level1_whirly", 2: "level18_jungle", 3: "level19_block"}
+    deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    for round_id in range(1, count + 1):
+        if round_id in existing_rounds:
+            continue
+        match_id = int(time.time() * 1000) % 1000000000
+        while db().execute("SELECT 1 FROM tournament_matches WHERE match_id=?", (match_id,)).fetchone():
+            match_id += 1
+        db().execute(
+            "INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
+            (row["id"], match_id, 1, 0, round_id, secrets.token_hex(8), deadline, 1, json.dumps(user)))
+        db().execute(
+            "INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
+            (row["id"], match_id, user_id, valid_levels[round_id], None, now_iso()))
+    db().commit()
+
 def body(): return request.get_json(silent=True) or {}
 def tid_of(d=None):
     d = d if d is not None else body()
@@ -947,6 +1270,7 @@ def t_list():
     d = body()
     maxr = int(d.get("maxResults") or 20); page = int(d.get("page") or 0)
     rows = db().execute("SELECT * FROM tournaments ORDER BY id DESC LIMIT ? OFFSET ?", (maxr, page*maxr)).fetchall()
+    rows = [activate_scheduled_tournament(r) for r in rows]
     total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
     items = [tournament_json(r, p["sub"], full=False) for r in rows]
     return jsonify({"tournaments": items, "items": items, "results": items,
@@ -956,7 +1280,7 @@ def t_list():
 def t_data():
     p, e = require_auth()
     if e: return e
-    row = get_tournament(tid_of())
+    row = activate_scheduled_tournament(get_tournament(tid_of()))
     if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
     out = tournament_json(row, p["sub"], full=True)
     # userPosition / userMatches / bracketMatches no formato do APK
@@ -984,22 +1308,10 @@ def t_data():
                 "gameSessions": sessions, "GameSessions": sessions, "winScore": 0, "WinScore": 0}
     out["userMatches"] = [mjson(m) for m in matches if any(u.get("userId")==p["sub"] for u in json.loads(m["users"] or "[]"))]
     out["bracketMatches"] = [mjson(m) for m in matches]
-    # Torneio Running (classico/teste) sem partida/sessao semeada deixava o
-    # cliente esperando a partida que nunca vinha (infinito na escolha de mapa).
-    # Se o usuario ja esta inscrito e nao tem partida, cria 1 partida + 1 sessao.
-    if row["status"] == 5 and out.get("signedUp") and not out["userMatches"]:
-        me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
-        _users = [{"userId": p["sub"], "UserId": p["sub"], "nick": me["nick"] if me else "Player",
-                   "Nick": me["nick"] if me else "Player"}]
-        _mid = int(time.time()) % 100000000
-        _deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-        db().execute("INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
-                     (row["id"], _mid, 1, 0, 1, secrets.token_hex(8), _deadline, 1, json.dumps(_users)))
-        db().commit()
-        _level = secrets.choice(ALL_MAPS)
-        db().execute("INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
-                     (row["id"], _mid, p["sub"], _level, None, now_iso()))
-        db().commit()
+    # Publica, de forma idempotente, as sessões das rodadas 1, 2 e 3.
+    # A sala continua sendo criada exclusivamente pelo Photon Realtime/Quantum.
+    if row["status"] == 5 and out.get("signedUp"):
+        ensure_round_matches(row, p["sub"], max_rounds=3)
         matches = db().execute("SELECT * FROM tournament_matches WHERE tournament_id=? ORDER BY id", (row["id"],)).fetchall()
         out["userMatches"] = [mjson(m) for m in matches if any(u.get("userId")==p["sub"] for u in json.loads(m["users"] or "[]"))]
         out["bracketMatches"] = [mjson(m) for m in matches]
@@ -1023,28 +1335,19 @@ def t_data():
 def t_signup():
     p, e = require_auth()
     if e: return e
-    row = get_tournament(tid_of())
+    row = activate_scheduled_tournament(get_tournament(tid_of()))
     if not row: return err(404, "Tournament not found.", "tournament_not_found", 404)
     if row["status"] in (3, 4):
         return err(400, "Registration has not opened yet, come back later to sign up for this tournament.", "registration_closed", 400)
+    if row["status"] == 0:
+        opens = parse_panel_datetime(row["registration_opens"] or row["time"])
+        if opens and opens > datetime.now(timezone.utc):
+            return err(400, "Registration has not opened yet, come back later to sign up for this tournament.", "registration_not_open", 400)
     db().execute("INSERT OR IGNORE INTO tournament_signups VALUES (?,?)", (row["id"], p["sub"]))
     db().commit()
-    # Torneio ja Running: cria a partida do usuario na hora da inscricao.
-    # Sem isso o GetData vinha com userMatches vazio e o cliente esperava
-    # uma partida que nunca era criada (infinito na escolha de mapa).
+    # Semeia as três primeiras rodadas sem duplicar partidas em retries.
     if row["status"] == 5:
-        _has = db().execute("SELECT 1 FROM tournament_matches WHERE tournament_id=? AND users LIKE ?", (row["id"], f'%"userId": {p["sub"]}%')).fetchone()
-        if not _has:
-            me = db().execute("SELECT nick FROM users WHERE id=?", (p["sub"],)).fetchone()
-            _users = [{"userId": p["sub"], "UserId": p["sub"], "nick": me["nick"] if me else "Player",
-                       "Nick": me["nick"] if me else "Player"}]
-            _mid = int(time.time()) % 100000000
-            _deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-            db().execute("INSERT INTO tournament_matches(tournament_id,match_id,phase_id,group_id,round_id,secret,deadline,status,users) VALUES (?,?,?,?,?,?,?,?,?)",
-                         (row["id"], _mid, 1, 0, 1, secrets.token_hex(8), _deadline, 1, json.dumps(_users)))
-            db().execute("INSERT INTO game_sessions(tournament_id,match_id,user_id,level_id,result,created_at) VALUES (?,?,?,?,?,?)",
-                         (row["id"], _mid, p["sub"], secrets.choice(ALL_MAPS), None, now_iso()))
-            db().commit()
+        ensure_round_matches(row, p["sub"], max_rounds=3)
     return jsonify({"signedUp": True, "isSignedUp": True, "tournamentId": row["id"], "userId": p["sub"]})
 
 @app.route("/api/v1/tournamentGetScores", methods=["POST"])
@@ -1201,10 +1504,20 @@ def gs_result():
     return jsonify({"gameSessionId": gid, "saved": True})
 
 # ---------------------------------------------------------------- painel admin
-def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5):
+def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5,
+                 region="SA", image_url="", gems=0, start_at=None):
     """Monta o tournamentData no formato que o APK lê (Tournament/TournamentRound)."""
     maps = maps or list(ALL_MAPS)
-    start = datetime.now(timezone.utc) + timedelta(hours=start_in_hours)
+    start = start_at or (datetime.now(timezone.utc) + timedelta(hours=start_in_hours))
+    region = str(region or "SA").upper()
+    setting = {"overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
+               "regionServer": region, "regionCluster": region,
+               "RegionServer": region, "RegionCluster": region}
+    prize_rewards = ([{"fromPlace": 1, "toPlace": 1, "potShare": 1.0,
+                       "text": f"1º lugar — {gems} gemas",
+                       "items": [{"chance": 100, "max": gems, "min": gems,
+                                  "source": "", "type": "CURRENCY", "typeInfo": "gems"}],
+                       "images": []}] if gems > 0 else [])
     rounds_json = []
     for i in range(1, rounds+1):
         rounds_json.append({
@@ -1216,7 +1529,7 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
             "matchPointDistribution": "1:25,2:18,3:12,4:8",
             "overrideLevelIds": ",".join(maps),
             "excludeLevelIds": "",
-            "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": ""},
+            "setting": {**setting},
         })
     # Fase no formato TournamentPhase do cliente (Id/Type/MaxPlayers/MaxTeams/
     # MaxLoses/Rounds + MinTeamsPerMatch/MaxTeamsPerMatch/GroupCount/...).
@@ -1226,8 +1539,8 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
                    "groupCount": 1, "GroupCount": 1, "minCheckinsPerTeam": 1, "MinCheckinsPerTeam": 1,
                    "isLoserBracketSeeded": False, "IsLoserBracketSeeded": False, "isSkipAllowed": False, "IsSkipAllowed": False,
                    "scores": [], "Scores": [], "round": rounds_json, "rounds": rounds_json, "Rounds": rounds_json}]
-    return {
-        "tournamentData": {
+    custom_requirements = [{"@name": "server_region", "@value": region.lower()}]
+    tournament_data = {
             "id": 0, "type": 0, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
             "minCheckinsPerTeam": 1, "groupCount": 1, "seedLoserBracket": False,
             "allowedRebuyCount": 0, "allowedRebuyUntilRoundId": 0, "rebuyPrice": 0,
@@ -1235,25 +1548,37 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
             "MinCheckinsPerTeam": 1, "GroupCount": 1, "SeedLoserBracket": False,
             "AllowedRebuyCount": 0, "AllowedRebuyUntilRoundId": 0, "RebuyPrice": 0,
             "invitationSetting": {"isInvitationOnly": False, "maxInvites": 0},
+            "invitation-setting": {
+                "isInvitationOnly": False, "maxInvites": 0,
+                "requirements": {
+                    "@min-rank": 0,
+                    "custom-requirement": custom_requirements,
+                },
+            },
             "requirements": {"minRank": 0},
             "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "minTeamsPerMatch": 1, "maxTeamsPerMatch": 16,
                              "MaxTeams": 16, "MaxLoses": 1, "MinTeamsPerMatch": 1, "MaxTeamsPerMatch": 16},
+            "setting": {**setting}, "image": image_url, "icon": image_url,
+            "ImageUrl": image_url, "IconUrl": image_url,
             "phase": phase_json, "Phase": phase_json, "phases": phase_json, "Phases": phase_json,
-            "prizeSetting": {"reward": [{"fromPlace": 1, "toPlace": 1, "potShare": 1.0, "text": "1º lugar", "items": [], "images": []}]},
-        },
+            "prizeSetting": {"reward": prize_rewards},
+    }
+    return {
+        "tournamentData": tournament_data,
+        "tournament-data": tournament_data,
         "invitationSetting": {"isInvitationOnly": False},
         "requirements": {"minRank": 0},
         "rulesSetting": {"maxTeams": 16, "maxLoses": 1, "MaxTeams": 16, "MaxLoses": 1},
         "phase": phase_json, "Phase": phase_json, "phases": phase_json, "Phases": phase_json,
         "round": rounds_json, "rounds": rounds_json, "Rounds": rounds_json,
-        "prizeSetting": {"reward": []},
+        "prizeSetting": {"reward": prize_rewards},
         "descriptionData": [{"language": "pt", "name": name, "description": "Torneio clássico com todos os mapas"}],
         "sponsorData": {"sponsorName": ""}, "streamData": {"streamLink": ""},
         "replayData": {"replayLink": "", "replayExpires": ""}, "highlightsLink": "",
         "overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
         "maps": maps, "allMaps": maps,
-        "setting": {"overrideLevelIds": ",".join(maps), "excludeLevelIds": "",
-                    "regionServer": "SA", "regionCluster": "SA", "RegionServer": "SA", "RegionCluster": "SA"},
+        "setting": {**setting},
+        "image": image_url, "icon": image_url, "imageUrl": image_url, "iconUrl": image_url,
         "isInvitationOnly": False,
     }
 
@@ -1262,6 +1587,7 @@ def admin_list():
     e = require_admin()
     if e: return e
     rows = db().execute("SELECT * FROM tournaments ORDER BY id DESC").fetchall()
+    rows = [activate_scheduled_tournament(r) for r in rows]
     return jsonify({"tournaments": [tournament_json(r, None, full=True) for r in rows]})
 
 @app.route("/admin/api/tournaments", methods=["POST"])
@@ -1269,20 +1595,77 @@ def admin_create():
     e = require_admin()
     if e: return e
     d = body()
-    preset = d.get("preset", "classico")
-    if preset == "classico":
-        data = classic_data(d.get("name") or "Torneio Clássico", d.get("maps") or list(ALL_MAPS),
-                            int(d.get("startInHours") or 1), int(d.get("rounds") or 5))
-        name = d.get("name") or "Torneio Clássico"
-    else:
-        data = d.get("data") or classic_data(d.get("name") or "Torneio")
-        name = d.get("name") or "Torneio"
-    start = d.get("time") or now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
+    if not isinstance(d, dict):
+        return err(400, "Envie os dados do torneio em JSON.", "invalid_tournament", 400)
+    try:
+        name = str(d.get("name") or "Torneio Clássico").strip() or "Torneio Clássico"
+        rounds = int(d.get("rounds") or 5)
+        gems = int(d.get("gems", d.get("gemPrize", 0)) or 0)
+        if rounds < 1 or rounds > 14:
+            raise ValueError("A quantidade de rounds deve ficar entre 1 e 14.")
+        if gems < 0 or gems > 2_000_000_000:
+            raise ValueError("A quantidade de gemas deve ficar entre 0 e 2.000.000.000.")
+        region = str(d.get("region") or d.get("RegionServer") or "SA").upper()
+        valid_regions = {r["code"] for r in photon_region_options()}
+        if region not in valid_regions:
+            raise ValueError("Selecione uma região Photon disponível.")
+        image_url = str(d.get("imageUrl") or d.get("image") or "").strip()
+        if len(image_url) > 2048 or (image_url and
+                (urlparse(image_url).scheme not in ("http", "https") or not urlparse(image_url).netloc)):
+            raise ValueError("A imagem precisa ser uma URL pública HTTP ou HTTPS válida.")
+        requested_start = d.get("startAt") or d.get("time")
+        if requested_start:
+            start_dt = parse_panel_datetime(requested_start)
+        else:
+            start_dt = datetime.now(timezone.utc)
+        if not start_dt:
+            start_dt = datetime.now(timezone.utc)
+        start = now_iso(start_dt)
+        end_requested = d.get("endAt") or d.get("endTime") or d.get("finishAt")
+        end_dt = parse_panel_datetime(end_requested) if end_requested else None
+        if end_dt and end_dt <= start_dt:
+            raise ValueError("O horário de encerramento deve ser posterior ao início.")
+        registration = d.get("registrationOpens") or start
+        registration_dt = parse_panel_datetime(registration)
+        if registration_dt:
+            registration = now_iso(registration_dt)
+        if d.get("status") is None:
+            status = 5 if start_dt <= datetime.now(timezone.utc) else 0
+        else:
+            status = int(d["status"])
+        data = classic_data(name, d.get("maps") or list(ALL_MAPS),
+                            int(d.get("startInHours") or 1), rounds, region=region,
+                            image_url=image_url, gems=gems, start_at=start_dt)
+        if end_dt:
+            data["endAt"] = now_iso(end_dt)
+    except (TypeError, ValueError) as exc:
+        return err(400, str(exc), "invalid_tournament", 400)
+    if d.get("preset", "classico") == "classico" and name == "Torneio Clássico":
+        existing = db().execute(
+            "SELECT * FROM tournaments WHERE name=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+        if existing:
+            signups = db().execute(
+                "SELECT COUNT(*) c FROM tournament_signups WHERE tournament_id=?",
+                (existing["id"],)).fetchone()["c"]
+            if signups:
+                return err(409, "O Torneio Clássico já tem inscritos; use outro nome para publicar um novo.",
+                           "classic_has_signups", 409)
+            db().execute(
+                "UPDATE tournaments SET type=?,status=?,data=?,time=?,invitation_opens=?,invitation_closes=?,registration_opens=?,round_count=? WHERE id=?",
+                (int(d.get("type") or 0), status, json.dumps(data), start,
+                 d.get("invitationOpens") or registration,
+                 d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start),
+                 registration, rounds, existing["id"]))
+            db().commit()
+            row = get_tournament(existing["id"])
+            return jsonify({"ok": True, "updated": True,
+                            "tournament": tournament_json(row, None, full=True)}), 200
     cur = db().execute(
         "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (name, int(d.get("type") or 0), int(d.get("status") or 5), json.dumps(data), start,
-         d.get("invitationOpens") or start, d.get("invitationCloses") or start, d.get("registrationOpens") or start,
-         int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, int(d.get("rounds") or 5), 1,
+        (name, int(d.get("type") or 0), status, json.dumps(data), start,
+         d.get("invitationOpens") or registration,
+         d.get("invitationCloses") or (now_iso(end_dt) if end_dt else start), registration,
+         int(d.get("maxInvites") or 0), int(d.get("partySize") or 1), 1, rounds, 1,
          1 if d.get("isAdmin", True) else 0, now_iso()))
     db().commit()
     row = get_tournament(cur.lastrowid)
@@ -1327,58 +1710,90 @@ def admin_maps():
     if e: return e
     return jsonify({"maps": ALL_MAPS, "total": len(ALL_MAPS)})
 
+@app.route("/admin/api/regions", methods=["GET"])
+def admin_regions():
+    e = require_admin()
+    if e: return e
+    regions = photon_region_options()
+    return jsonify({"regions": regions, "default": "SA" if any(r["code"] == "SA" for r in regions) else (regions[0]["code"] if regions else "")})
+
 PANEL_HTML = r"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
-<title>Stumble Past — Painel de Torneio</title>
-<style>body{font-family:system-ui;background:#0f1226;color:#e8eaf6;margin:0;padding:24px}
-.card{background:#1b1f3a;border-radius:12px;padding:16px;margin-bottom:16px}
-input,select,button{padding:8px;border-radius:8px;border:1px solid #39406e;background:#12152c;color:#fff}
-button{background:#5b6cff;cursor:pointer;font-weight:600}button.danger{background:#c0392b}
-table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2f55;text-align:left}
-.badge{padding:2px 8px;border-radius:99px;background:#39406e;font-size:12px}code{background:#12152c;padding:2px 6px;border-radius:6px}
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Stumble Past — Painel Backbone</title>
+<style>
+:root{color-scheme:dark}body{font-family:system-ui;background:#0f1226;color:#e8eaf6;margin:0;padding:24px;max-width:1200px;margin-inline:auto}
+.card{background:#1b1f3a;border:1px solid #2a2f55;border-radius:14px;padding:20px;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.field{display:flex;flex-direction:column;gap:6px}
+input,select,button{box-sizing:border-box;width:100%;padding:10px;border-radius:8px;border:1px solid #39406e;background:#12152c;color:#fff}
+button{background:#5b6cff;cursor:pointer;font-weight:650}button.danger{background:#c0392b}.note{color:#bac1e8;font-size:13px;line-height:1.45}
+table{width:100%;border-collapse:collapse;overflow:auto}td,th{padding:9px;border-bottom:1px solid #2a2f55;text-align:left;vertical-align:middle}
+.badge{padding:3px 8px;border-radius:99px;background:#39406e;font-size:12px;white-space:nowrap}code{background:#12152c;padding:2px 6px;border-radius:6px}
+#preview{display:none;max-width:260px;max-height:120px;object-fit:cover;border-radius:8px;margin-top:8px}.actions{display:flex;gap:6px}.actions button{width:auto;white-space:nowrap}
+@media(max-width:650px){body{padding:12px}.table-wrap{overflow-x:auto}table{min-width:820px}}
 </style></head><body>
-<h1>🏆 Stumble Past — Painel de Torneio (Backbone)</h1>
-<div class="card"><span id="stats"></span> <small>(painel liberado — sem ADMIN_TOKEN)</small></div>
-<div class="card"><h3>Criar torneio clássico (todos os mapas)</h3>
-<label>Nome <input id="name" value="Torneio Clássico"></label>
-<label>Rounds <input id="rounds" type="number" value="5" style="width:60px"></label>
-<label>Inicia em (h) <input id="hours" type="number" value="1" style="width:60px"></label>
-<button onclick="createT()">Criar e enviar ao jogo</button>
-<p><small>Preset: <code>overrideLevelIds</code> = todos os <span id="nmaps"></span> mapas, <code>excludeLevelIds</code> vazio, status <b>Running (5)</b>.</small></p>
-<div id="maps"></div></div>
-<div class="card"><h3>Torneios</h3><table><thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Inscritos</th><th>Ações</th></tr></thead>
-<tbody id="list"></tbody></table></div>
+<h1>Stumble Past — Painel da Backbone</h1>
+<div class="card"><strong id="stats"></strong><p class="note">O botão publica o torneio nesta Backbone; ele aparece ao jogo em <code>tournamentGetList</code>.</p></div>
+<div class="card"><h2>Publicar torneio clássico</h2>
+<div class="grid">
+  <label class="field">Nome <input id="name" value="Torneio Clássico" maxlength="80"></label>
+  <label class="field">Rounds <input id="rounds" type="number" min="1" max="10" value="5"></label>
+  <label class="field">Região Photon <select id="region"><option value="SA">Carregando regiões…</option></select></label>
+  <label class="field">Horário de início <input id="startAt" type="datetime-local" required></label>
+  <label class="field">Prêmio para o 1º lugar (gemas) <input id="gems" type="number" min="0" max="2000000000" value="0"></label>
+  <label class="field">Imagem/banner — URL pública <input id="imageUrl" type="url" placeholder="https://.../torneio.png"></label>
+</div>
+<img id="preview" alt="Prévia da imagem do torneio">
+<p class="note">Por padrão, o torneio inicia imediatamente na região SA. Para agendar, escolha um horário futuro; o jogo mostra o torneio apenas para jogadores na região selecionada. Use um link público HTTP/HTTPS para a imagem. O valor de gemas é publicado como prêmio no payload; este backend não credita gemas automaticamente ao vencedor.</p>
+<button id="publish" onclick="createT()">Publicar torneio clássico na Backbone</button>
+<p class="note">Preset clássico: todos os <span id="nmaps"></span> mapas, <code>excludeLevelIds</code> vazio.</p><div id="maps"></div></div>
+<div class="card"><h2>Torneios publicados</h2><div class="table-wrap"><table><thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Região</th><th>Início</th><th>Prêmio</th><th>Inscritos</th><th>Ações</th></tr></thead><tbody id="list"></tbody></table></div></div>
 <script>
 const H=()=>({'Content-Type':'application/json'});
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function localNow(){const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());document.getElementById('startAt').value=d.toISOString().slice(0,16);}
+function regionOf(t){const d=t.data||t.tournamentData||{};const s=d.setting||{};return s.RegionServer||s.regionServer||'—';}
+function gemOf(t){const d=t.data||t.tournamentData||{};const r=((((d.prizeSetting||{}).reward)||[])[0]||{}).items||[];const g=r.find(x=>String(x.typeInfo||'').toLowerCase()==='gems');return g?g.max:0;}
+function statusOf(t){return ({0:'Agendado',1:'Convite aberto',2:'Inscrição fechada',3:'Finalizado',4:'Cancelado',5:'Running'})[t.status]||String(t.status);}
+async function loadRegions(){const r=await fetch('/admin/api/regions').then(x=>x.json()).catch(()=>({regions:[]}));const sel=document.getElementById('region');sel.innerHTML=(r.regions||[]).map(x=>`<option value="${esc(x.code)}">${esc(x.name)} (${esc(x.code)})</option>`).join('')||'<option value="SA">América do Sul (SA)</option>';if(r.default)sel.value=r.default;}
+function previewImage(){const url=document.getElementById('imageUrl').value.trim(),img=document.getElementById('preview');img.style.display=url?'block':'none';if(url)img.src=url;else img.removeAttribute('src');}
 async function load(){
-  const s=await (await fetch('/admin/api/stats',{headers:H()})).json().catch(()=>({}));
-  document.getElementById('stats').textContent=s.users!==undefined?`👥 ${s.users} usuários · 🏟 ${s.tournaments} torneios · 🗺 ${s.maps} mapas`:'';
+  const s=await fetch('/admin/api/stats',{headers:H()}).then(x=>x.json()).catch(()=>({}));
+  document.getElementById('stats').textContent=s.users!==undefined?`${s.users} usuários · ${s.tournaments} torneios · ${s.maps} mapas`:'';
   document.getElementById('nmaps').textContent=s.maps||'';
-  const m=await (await fetch('/admin/api/maps',{headers:H()})).json().catch(()=>({maps:[]}));
-  document.getElementById('maps').innerHTML=(m.maps||[]).map(x=>`<span class="badge">${x}</span>`).join(' ');
-  const d=await (await fetch('/admin/api/tournaments',{headers:H()})).json().catch(()=>({tournaments:[]}));
-  document.getElementById('list').innerHTML=(d.tournaments||[]).map(t=>`<tr><td>${t.id}</td><td>${t.name}</td><td><span class="badge">${t.status}</span></td><td>${t.currentInvites}</td>
-  <td><button onclick="setStatus(${t.id},5)">Abrir</button> <button onclick="setStatus(${t.id},3)">Encerrar</button> <button class="danger" onclick="del(${t.id})">Excluir</button></td></tr>`).join('')||'<tr><td colspan="5">Nenhum torneio ainda.</td></tr>';
+  const m=await fetch('/admin/api/maps',{headers:H()}).then(x=>x.json()).catch(()=>({maps:[]}));
+  document.getElementById('maps').innerHTML=(m.maps||[]).map(x=>`<span class="badge">${esc(x)}</span>`).join(' ');
+  const d=await fetch('/admin/api/tournaments',{headers:H()}).then(x=>x.json()).catch(()=>({tournaments:[]}));
+  document.getElementById('list').innerHTML=(d.tournaments||[]).map(t=>`<tr><td>${esc(t.id)}</td><td>${esc(t.name)}</td><td><span class="badge">${esc(statusOf(t))}</span></td><td>${esc(regionOf(t))}</td><td>${esc(t.time||'—')}</td><td>${esc(gemOf(t))}</td><td>${esc(t.currentInvites||0)}</td><td><div class="actions"><button onclick="setStatus(${Number(t.id)},5)">Abrir</button><button onclick="setStatus(${Number(t.id)},3)">Encerrar</button><button class="danger" onclick="del(${Number(t.id)})">Excluir</button></div></td></tr>`).join('')||'<tr><td colspan="8">Nenhum torneio ainda.</td></tr>';
 }
 async function createT(){
-  const body={preset:'classico',name:document.getElementById('name').value,rounds:+document.getElementById('rounds').value,startInHours:+document.getElementById('hours').value,status:5};
-  const r=await (await fetch('/admin/api/tournaments',{method:'POST',headers:H(),body:JSON.stringify(body)})).json();
-  alert(r.ok?'Torneio criado! ID '+r.tournament.id+' — já aparece no jogo via tournamentGetList.':'Erro: '+JSON.stringify(r)); load();
+  const start=document.getElementById('startAt').value;
+  if(!start){alert('Escolha o horário de início.');return;}
+  const button=document.getElementById('publish');button.disabled=true;button.textContent='Publicando…';
+  try{
+    const payload={preset:'classico',name:document.getElementById('name').value,rounds:Number(document.getElementById('rounds').value),region:document.getElementById('region').value,startAt:new Date(start).toISOString(),gems:Number(document.getElementById('gems').value||0),imageUrl:document.getElementById('imageUrl').value.trim()};
+    const response=await fetch('/admin/api/tournaments',{method:'POST',headers:H(),body:JSON.stringify(payload)});const r=await response.json();
+    if(!response.ok||!r.ok)throw new Error(r.errorMessage||r.error||'Falha ao publicar torneio.');
+    alert(`Torneio publicado na Backbone. ID ${r.tournament.id}. Região ${payload.region}.`);await load();
+  }catch(e){alert('Não foi possível publicar: '+e.message);}finally{button.disabled=false;button.textContent='Publicar torneio clássico na Backbone';}
 }
 async function setStatus(id,st){await fetch(`/admin/api/tournaments/${id}/status`,{method:'POST',headers:H(),body:JSON.stringify({status:st})});load();}
 async function del(id){if(confirm('Excluir torneio '+id+'?')){await fetch(`/admin/api/tournaments/${id}`,{method:'DELETE',headers:H()});load();}}
-load();
+document.getElementById('imageUrl').addEventListener('input',previewImage);localNow();loadRegions();load();
 </script></body></html>"""
 
 @app.route("/painel/", methods=["GET"])
 @app.route("/painel", methods=["GET"])
-def panel(): return Response(PANEL_HTML, mimetype="text/html")
+def panel():
+    if not LOGIN_ONLY:
+        seed_tournament()
+    return Response(PANEL_HTML, mimetype="text/html")
 
 @app.route("/health", methods=["GET"])
 def health():
     login_routes = [
         "POST /api/v1/ping","POST /api/v1/userLogin","POST /api/v1/userLoginExternal","POST /api/v1/userConnect",
         "POST /api/v1/refreshAccessToken","POST /api/v1/userGet","POST /api/v1/userChangeNick","POST /api/v1/userReport",
-        "GET /oauth2/auth","POST /user/login","GET /hash","GET /Shared.json"]
+        "GET /oauth2/auth","POST /user/login","POST /game-events/join","POST /game-events/join/",
+        "GET /hash","GET /Shared.json"]
     backbone_routes = [
         "POST /api/v2/tournamentGetList","POST /api/v2/tournamentGetData","POST /api/v2/tournamentPartyCreateInvite",
         "POST /api/v1/tournamentGetScores","POST /api/v1/tournamentGetMatches","POST /api/v1/tournamentGetMatchesByIds",
@@ -1386,11 +1801,15 @@ def health():
         "POST /api/v1/tournamentPartyAcceptInvite","POST /api/v1/tournamentPartyCreateCode",
         "POST /api/v1/tournamentPartyJoinByCode","POST /api/v1/tournamentPartyRemoveUser",
         "POST /api/v1/gameSessionCreate","POST /api/v1/gameSessionSetResult",
-        "POST /photon/auth","POST /login",
-        "GET /painel/","GET/POST/DELETE /admin/api/tournaments"]
-    routes = login_routes if LOGIN_ONLY else login_routes + backbone_routes
+        "GET /painel/","GET/POST/DELETE /admin/api/tournaments","GET /admin/api/regions"]
+    if LOGIN_ONLY:
+        routes = login_routes + [
+            "GET/POST /economy/purchaseluckyspinwheel","GET/POST /economy/purchaseluckyspin",
+            "GET/POST /economy/luckyspin", "GET/POST /photon/auth","GET/POST /login"]
+    else:
+        routes = login_routes + backbone_routes
     return jsonify({"ok": True, "role": SERVICE_ROLE, "loginOnly": LOGIN_ONLY,
-                    "photon": "apk", "routes": routes})
+                    "photon": "login" if LOGIN_ONLY else "none", "routes": routes})
 
 def _health_old():
     return jsonify({"ok": True, "routes": [
@@ -1407,25 +1826,40 @@ def _health_old():
 
 init_db()  # roda também sob gunicorn (Render), não só no __main__
 
+# Roleta (Lucky Spin Wheel): registrada no app de origem; o servico Login a
+# expoe via allowlist em revs_login.py. Backbone responde 404 (guard acima).
+wheel.register(app, sys.modules[__name__], _shared_path())
+
+# Lobby/rodada (mapas, matchmaking filter, fim de rodada): so no Login.
+# Salas e partidas continuam no Photon Realtime/Quantum.
+match.register(app, sys.modules[__name__], _shared_path())
+
 def seed_tournament():
-    """Garante o torneio clássico na lista: se a tabela estiver vazia (ex.: deploy
-    novo no Render free, que apaga o data.db), cria um torneio Running com todos
-    os mapas. Não duplica se já existir algum torneio."""
+    """Garante um Torneio Clássico se ele ainda não existir na Backbone.
+
+    Outros torneios não impedem a criação; um clássico existente nunca é
+    atualizado nem duplicado por este seed.
+    """
     if LOGIN_ONLY:
         return  # login nao cria torneio; isso e da Backbone
     try:
         with app.app_context():
-            total = db().execute("SELECT COUNT(*) c FROM tournaments").fetchone()["c"]
-            if total:
+            conn = db()
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT id FROM tournaments WHERE lower(trim(name))=lower(?) LIMIT 1",
+                ("Torneio Clássico",)).fetchone()
+            if existing:
+                conn.commit()
                 return
             data = classic_data("Torneio Clássico", list(ALL_MAPS), 1, 5)
             start = now_iso(datetime.now(timezone.utc) + timedelta(hours=1))
-            db().execute(
+            conn.execute(
                 "INSERT INTO tournaments(name,type,status,data,time,invitation_opens,invitation_closes,registration_opens,max_invites,party_size,phase_count,round_count,current_phase_id,is_admin,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 ("Torneio Clássico", 0, 5, json.dumps(data), start, start, start, start, 0, 1, 1, 5, 1, 1, now_iso()))
-            db().commit()
+            conn.commit()
     except Exception:
-        pass
+        app.logger.exception("Falha ao garantir Torneio Clássico na Backbone")
 
 if not REVS_LOGIN_ONLY:
     seed_tournament()
