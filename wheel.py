@@ -33,7 +33,10 @@ IDEMPOTENCY_BODY_FIELDS = ("IdempotencyKey", "idempotencyKey", "ClientRequestId"
                            "clientRequestId", "RequestId", "requestId", "TransactionId")
 
 DEFAULT_INVENTORY = {
-    "SKIN": ["SKIN1", "SKIN2"],
+    # SKIN5 (Punk Dude) e SKIN11 (Viking Bjorn): raridade UNCOMMON no
+    # Shared.json, desbloqueadas por padrao para todo jogador. SKIN1/SKIN2
+    # seguem como estavam; nada mais do inventario padrao muda.
+    "SKIN": ["SKIN1", "SKIN2", "SKIN5", "SKIN11"],
     "EMOTE": ["emote_cry", "emote_hi", "emote_gg", "emote_haha", "emote_happy"],
     "ANIMATION": ["animation1"],
     "FOOTSTEPS": ["footsteps_smoke"],

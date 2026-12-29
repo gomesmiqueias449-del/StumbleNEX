@@ -54,6 +54,23 @@ class WheelRouteTests(unittest.TestCase):
         self.assertIn("LastLuckySpin", user)
         self.assertEqual(user["Rewards"], [])
 
+    def test_default_inventory_unlocks_two_uncommon_skins(self):
+        # Pedido do dono do jogo: desbloquear duas skins incomuns
+        # (raridade UNCOMMON no Shared) por padrao, sem mexer no resto.
+        with open(os.path.join(ROOT, "Shared.json"), encoding="utf-8") as handle:
+            shared = json.load(handle)
+        rarity = {s["SkinID"]: str(s.get("Rarity") or "").upper() for s in shared["Skins_v4"]}
+        default_skins = wheel.DEFAULT_INVENTORY["SKIN"]
+        self.assertIn("SKIN1", default_skins)
+        self.assertIn("SKIN2", default_skins)
+        self.assertIn("SKIN5", default_skins)   # Punk Dude
+        self.assertIn("SKIN11", default_skins)  # Viking Bjorn
+        self.assertEqual(rarity["SKIN5"], "UNCOMMON")
+        self.assertEqual(rarity["SKIN11"], "UNCOMMON")
+        user, _ = self._login()
+        for skin_id in ("SKIN5", "SKIN11"):
+            self.assertIn(skin_id, user["Skins"])
+
     def test_spin_requires_authentication(self):
         response = self.client.post("/economy/purchaseluckyspinwheel", json={})
         self.assertEqual(response.status_code, 401)
