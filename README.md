@@ -1,4 +1,4 @@
-# StumbleNexbackb — Backbone + painel administrativo
+# StumbleNEX — Backbone + painel administrativo
 
 Login com as mesmas rotas do APK + Backbone de torneio com as mesmas rotas do APK.
 O painel administrativo usa senha `ADMIN_PASSWORD` e as APIs aceitam a sessão do painel ou `ADMIN_API_TOKEN`.

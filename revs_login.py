@@ -1,4 +1,4 @@
-"""Login-only Flask application for the Stumble Past 0.46 client.
+"""Login-only Flask application for the StumbleNEX 0.46 client.
 
 The existing Render host is intentionally retained so the unchanged client URL
 continues to work. Routes are reused from app.py to preserve the established

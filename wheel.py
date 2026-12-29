@@ -1,4 +1,4 @@
-"""Lucky Spin Wheel para o cliente Stumble Past 0.46 (somente servico Login).
+"""Lucky Spin Wheel para o cliente StumbleNEX 0.46 (somente servico Login).
 
 Contrato observado no cliente/backends de referencia do mesmo jogo
 (Gimmebreak.Backend):

@@ -78,7 +78,7 @@ class RevsLoginTests(unittest.TestCase):
             self.assertEqual(balances["coins"], 10000)
             self.assertEqual(balances["gems"], 50000)
 
-    def test_shared_json_keeps_current_backend_url(self):
+    def test_shared_json_keeps_legacy_backend_url_for_current_apk(self):
         original = backend.LOGIN_ONLY
         backend.LOGIN_ONLY = True
         try:

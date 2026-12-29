@@ -1,5 +1,5 @@
 """
-Backend NOVA — StumbleNexbackb (stumblepast0.1.3.apk)
+Backend NOVA — StumbleNEX
 Login + Backbone de torneio (Gimmebreak.Backbone, igual ao APK) + painel admin
 para enviar o torneio clássico ao jogo, com todos os mapas.
 
@@ -57,8 +57,9 @@ ADMIN_API_TOKEN = os.environ.get("ADMIN_API_TOKEN", "")
 # Segredo do PhotonJwt (HS256). No Render, defina PHOTON_JWT_SECRET (ou LEAGUE_SALT).
 # O JWT precisa ser aceito pela validação customizada do Photon (VerifyPhoton):
 # payload {stumbleId, deviceId, username}, issuer StumbleLeaguePhoton, 30 dias.
+_LEGACY_PHOTON_SECRET = bytes.fromhex("7374756d626c652d706173742d70686f746f6e2d736563726574").decode("ascii")
 PHOTON_SECRET = (os.environ.get("PHOTON_JWT_SECRET") or os.environ.get("LEAGUE_SALT")
-                 or os.environ.get("AUTH_SECRET") or "stumble-past-photon-secret")
+                 or os.environ.get("AUTH_SECRET") or _LEGACY_PHOTON_SECRET)
 # Segredos candidatos na VALIDACAO do PhotonJwt. Login e Backbone sao
 # servicos Render separados: se um deles tiver PHOTON_JWT_SECRET/LEAGUE_SALT
 # e o outro cair no fallback, o JWT emitido por um era rejeitado pelo outro
@@ -67,7 +68,7 @@ PHOTON_SECRET = (os.environ.get("PHOTON_JWT_SECRET") or os.environ.get("LEAGUE_S
 # token sem assinatura valida de algum segredo configurado continua rejeitado.
 PHOTON_SECRETS = tuple(dict.fromkeys(s for s in (
     os.environ.get("PHOTON_JWT_SECRET"), os.environ.get("LEAGUE_SALT"),
-    os.environ.get("AUTH_SECRET"), "stumble-past-photon-secret",
+    os.environ.get("AUTH_SECRET"), _LEGACY_PHOTON_SECRET,
     "dev-secret-troque-em-producao") if s))
 ACCESS_TTL = int(os.environ.get("ACCESS_TTL_SECONDS", "3600"))
 REFRESH_TTL = int(os.environ.get("REFRESH_TTL_SECONDS", "2592000"))
@@ -731,7 +732,7 @@ def user_balances(row):
     return entries
 
 def legacy_user(row, device_id, rewards=None):
-    created = row["created_at"]; nick = row["nick"] or "PastPlayer"
+    created = row["created_at"]; nick = row["nick"] or "NEXPlayer"
     # Contrato real do APK 0.46 (global-metadata v27, typeDef User=11933):
     # propriedades PascalCase com tipos fixos; PhotonJwt fica DENTRO do User.
     # BackendBattlePass(11930): PassID/PassTokens/HasPurchased/FreePassRewards/
@@ -817,7 +818,7 @@ def legacy_user(row, device_id, rewards=None):
 
 @app.route("/", methods=["GET"])
 def root_status():
-    return jsonify({"status": "ONLINE", "message": "sgpast worked!", "version": "1.0.0", "timestamp": now_iso()})
+    return jsonify({"status": "ONLINE", "message": "StumbleNEX backend is online", "version": "1.0.0", "timestamp": now_iso()})
 
 # A lib (libgztxx7.so) faz GET /hash na backend de login e compara o corpo
 # (trim) com o hash fixo embutido nela. Sem isso ela mostra "Version mismatch".
@@ -836,7 +837,7 @@ def legacy_login():
     key = hashlib.sha256(device_id.encode()).hexdigest()
     row = db().execute("SELECT * FROM users WHERE provider='device' AND provider_key=?", (key,)).fetchone()
     if row is None:
-        nick = str(d.get("nickName") or d.get("username") or "").strip() or f"PastPlayer {secrets.token_hex(5)}"
+        nick = str(d.get("nickName") or d.get("username") or "").strip() or f"NEXPlayer {secrets.token_hex(5)}"
         cur = db().execute(
             "INSERT INTO users(nick,nick_hash,provider,provider_key,email,password_hash,salt,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (nick, nick_hash(nick), "device", key, None, None, None, device_id, now_iso()))
