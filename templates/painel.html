@@ -24,7 +24,7 @@
       <label>Nome do torneio<input id="name" maxlength="80" value="Torneio Clássico" required></label>
       <label>Rounds<input id="rounds" type="number" min="1" max="14" value="5" required></label>
       <label>Região<select id="region" required><option value="SA">Carregando regiões…</option></select></label>
-      <label>Data e horário de início<input id="startAt" type="datetime-local" required></label>
+      <p class="hint wide">O torneio será publicado imediatamente no jogo, com inscrições abertas. O encerramento padrão será em 24 horas.</p>
       <label>Prêmio do 1º lugar (gemas)<input id="gems" type="number" min="0" max="2000000000" value="0"></label>
       <label>Imagem do torneio<input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
       <label class="wide">Ou URL pública da imagem<input id="imageUrl" type="url" placeholder="https://…"></label>
@@ -57,7 +57,6 @@ async function api(path, options={}) {
   if (!response.ok) throw new Error(data.errorMessage || data.error || `Falha HTTP ${response.status}`);
   return data;
 }
-function localNow() { const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); $('startAt').value=d.toISOString().slice(0,16); }
 function idOf(t) { return Number(t.id ?? t.Id ?? t.ID); }
 function nameOf(t) { return t.name ?? t.Name ?? 'Torneio'; }
 function statusOf(t) { return ({0:'Agendado',1:'Convite aberto',2:'Inscrição fechada',3:'Finalizado',4:'Cancelado',5:'Em andamento'})[Number(t.status)] ?? String(t.status ?? '—'); }
@@ -98,13 +97,13 @@ $('create-form').addEventListener('submit',async(event)=>{
     let imageUrl=$('imageUrl').value.trim();
     const file=$('imageFile').files[0];
     if(file){const fd=new FormData();fd.append('image',file);const uploaded=await api('/admin/api/upload',{method:'POST',body:fd});imageUrl=uploaded.url;}
-    const payload={preset:'classico',name:$('name').value.trim(),rounds:Number($('rounds').value),region:$('region').value,startAt:new Date($('startAt').value).toISOString(),gems:Number($('gems').value||0),imageUrl};
+    const payload={preset:'classico',name:$('name').value.trim(),rounds:Number($('rounds').value),region:$('region').value,status:5,gems:Number($('gems').value||0),imageUrl};
     const result=await api('/admin/api/tournaments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     showNotice(`Torneio publicado na Backbone. ID ${result.tournament.id}.`); await load();
   } catch(e) { showNotice(e.message,true); }
   finally { button.disabled=false; button.textContent='Publicar torneio clássico na Backbone'; }
 });
-localNow(); load().catch(e=>showNotice(e.message,true));
+load().catch(e=>showNotice(e.message,true));
 </script>
 </body>
 </html>

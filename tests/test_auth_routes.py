@@ -216,13 +216,15 @@ class AuthRouteTests(unittest.TestCase):
             "/admin/api/tournaments", json={"region": "SA", "imageUrl": "javascript:alert(1)"})
         self.assertEqual(bad_image.status_code, 400)
 
-    def test_panel_exposes_region_image_prize_and_datetime_controls(self):
+    def test_panel_exposes_immediate_publish_controls(self):
         response = self.client.get("/painel/")
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
         for control in ("/admin/api/regions", "id=\"region\"", "id=\"imageUrl\"",
-                        "id=\"gems\"", "id=\"startAt\"", "Publicar torneio clássico na Backbone"):
+                        "id=\"gems\"", "publicado imediatamente no jogo",
+                        "Publicar torneio clássico na Backbone"):
             self.assertIn(control, html)
+        self.assertNotIn('id="startAt"', html)
 
     def test_panel_and_admin_api_require_login(self):
         anonymous = backend.app.test_client()
