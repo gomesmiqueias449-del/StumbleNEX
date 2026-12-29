@@ -1058,7 +1058,9 @@ def user_connect():
 @app.route("/api/v1/refreshAccessToken", methods=["POST"])
 def refresh():
     d = request.get_json(silent=True) or {}
-    raw = d.get("refreshToken") or d.get("RefreshToken") or ""; dev = str(d.get("deviceId") or "")
+    raw = d.get("refreshToken") or d.get("RefreshToken") or ""
+    dev = str(d.get("deviceId") or d.get("DeviceId") or d.get("DeviceID")
+              or d.get("deviceID") or d.get("device_id") or "").strip()
     if not raw or not dev:
         return err(400, "Invalid auth context. AccessToken/RefreshToken/DeviceId cannot be null or empty.", "invalid_auth_context", 400)
     row = db().execute("SELECT * FROM refresh_tokens WHERE token_hash=?",

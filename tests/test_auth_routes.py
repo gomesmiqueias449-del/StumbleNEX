@@ -64,6 +64,21 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()["errorReference"], "invalid_login_params")
 
+    def test_refresh_accepts_pascal_case_device_id(self):
+        login = self.client.post(
+            "/api/v1/userLogin",
+            json={"provider": "device", "deviceId": "test-device-refresh-case-001"},
+        )
+        self.assertEqual(login.status_code, 200)
+        payload = login.get_json()
+        refreshed = self.client.post(
+            "/api/v1/refreshAccessToken",
+            json={"RefreshToken": payload["RefreshToken"], "DeviceID": payload["deviceId"]},
+        )
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertTrue(refreshed.get_json()["AccessToken"])
+        self.assertTrue(refreshed.get_json()["RefreshToken"])
+
     def test_external_login_accepts_token_only_payload(self):
         # Regressao do carregando infinito: o cliente 0.46 chamava
         # userLoginExternal so com token/identidade (sem provider/uniqueId) e
