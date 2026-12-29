@@ -128,7 +128,8 @@ class WheelRouteTests(unittest.TestCase):
         self.assertEqual(body["cost"], price)
         self.assertEqual(len(body["rewards"]), 1)
         reward = body["rewards"][0]
-        self.assertEqual(reward["type"], "SKIN")
+        # Contrato BackendReward do APK: type e o numero do enum (SKIN=1).
+        self.assertEqual(reward["type"], 1)
         out_user = body["User"]
         # A carteira tem piso de 50.000 gemas (pedido do dono do jogo):
         # quem esta no piso recebe a diferenca de volta como bonus no
@@ -142,6 +143,12 @@ class WheelRouteTests(unittest.TestCase):
                 (out_user["Id"],)).fetchone()[0]
         self.assertEqual(int(spent), price)
         self.assertEqual(len(out_user["Rewards"]), 1)
+        # User.Rewards no formato que a animacao le (BackendReward).
+        backend_reward = out_user["Rewards"][0]
+        self.assertEqual(backend_reward["Type"], 1)
+        self.assertEqual(backend_reward["TypeInfo"], reward["typeInfo"])
+        self.assertIn("duplicate", backend_reward)
+        self.assertIn("duplicateValue", backend_reward)
         if reward["duplicateCurrencyAmount"]:
             self.assertEqual(reward["typeInfo"], body["rewards"][0]["typeInfo"])
         else:
@@ -263,13 +270,22 @@ class WheelRouteTests(unittest.TestCase):
 
     def test_many_spins_only_return_configured_rewards(self):
         user, headers = self._login()
-        allowed = {(r["type"], r["typeInfo"]) for r in POOL}
+        # O pool do Shared usa strings ("SKIN"/"CURRENCY"); a resposta usa
+        # o numero do enum BackendReward (SKIN=1, CURRENCY=0).
+        allowed = {(wheel.REWARD_TYPE_CODES[str(r["type"]).upper()], r["typeInfo"]) for r in POOL}
         for _ in range(17):
             response = self.client.post("/economy/purchaseluckyspinwheel", json={}, headers=headers)
             if response.status_code != 200:
                 break
             reward = response.get_json()["reward"]
             self.assertIn((reward["type"], reward["typeInfo"]), allowed)
+            # A animacao le User.Rewards[0] como BackendReward.
+            backend_reward = response.get_json()["User"]["Rewards"][0]
+            self.assertEqual(backend_reward["Type"], reward["type"])
+            self.assertEqual(backend_reward["TypeInfo"], reward["typeInfo"])
+            self.assertIsInstance(backend_reward["Amount"], int)
+            self.assertIsInstance(backend_reward["duplicate"], bool)
+            self.assertIsInstance(backend_reward["duplicateValue"], int)
         with backend.app.app_context():
             rows = backend.db().execute("SELECT s.* FROM wheel_spins s JOIN users u ON u.id=s.user_id "
                                         "WHERE u.device_id=?", (user["DeviceId"],)).fetchall()

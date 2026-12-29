@@ -650,12 +650,19 @@ def register(app, backend, shared_path):
                                  "VALUES (?,?,?,?,?)",
                                  (row["id"], "SKIN", skin_id, "drop_purchase", now_iso()))
                 rewards.append({
+                    # BackendReward do APK (enum RewardType SKIN=1);
+                    # extras mantidos para compatibilidade.
+                    "Type": 1,
+                    "TypeInfo": skin_id,
+                    "Source": rarity.lower(),
+                    "Amount": 1,
+                    "Image": "",
+                    "duplicate": int(dup_amount or 0) > 0,
+                    "duplicateValue": int(dup_amount or 0),
                     "Amount": 1,
                     "DuplicateCurrency": dup_currency,
                     "DuplicateCurrencyAmount": int(dup_amount or 0),
                     "NestedRewards": [],
-                    "Type": "SKIN",
-                    "TypeInfo": skin_id,
                     "DropGroup": rarity.lower(),
                     "TransactionId": tx_id,
                     "SpinType": "PurchaseDrop",
@@ -716,25 +723,63 @@ def pick_reward(pool):
 
 
 def spin_reward(spin):
+    # Contrato real do APK 0.46 (dump.cs BackendReward, TypeDefIndex 11929):
+    # campos Type (enum RewardType: CURRENCY=0, SKIN=1, ANIMATION=2,
+    # EMOTE=3, FOOTSTEPS=4), TypeInfo, Source, Amount, Image,
+    # duplicate (bool) e duplicateValue (int). A animacao da roleta
+    # (LuckySpinHelper.CreateItems/SpinViewController.ParseReward) le
+    # ESTE formato de User.Rewards; o formato antigo com strings
+    # "SKIN"/"CURRENCY" e chaves extras nao casava com o enum e a tela
+    # de giro ficava vazia/parada. As chaves extras sao mantidas para
+    # nao quebrar nada que ja funcionava.
+    dup_amount = int(spin["duplicate_amount"] or 0)
     return {
+        "Type": _reward_type_code(spin["reward_type"]),
+        "TypeInfo": spin["reward_type_info"],
+        "Source": spin["drop_group"],
+        "Amount": int(spin["reward_amount"]),
+        "Image": "",
+        "duplicate": dup_amount > 0,
+        "duplicateValue": dup_amount,
+        # --- extras (compatibilidade com testes/contrato antigo) ---
         "Amount": int(spin["reward_amount"]),
         "DuplicateCurrency": spin["duplicate_currency"],
-        "DuplicateCurrencyAmount": int(spin["duplicate_amount"] or 0),
+        "DuplicateCurrencyAmount": dup_amount,
         "NestedRewards": [],
-        "Type": spin["reward_type"],
-        "TypeInfo": spin["reward_type_info"],
         "DropGroup": spin["drop_group"],
         "TransactionId": spin["tx_id"],
         "SpinType": spin["spin_type"],
     }
 
 
+REWARD_TYPE_CODES = {"CURRENCY": 0, "SKIN": 1, "ANIMATION": 2, "EMOTE": 3,
+                     "FOOTSTEPS": 4, "PASSTOKENS": 5, "XP": 6, "TROPHIES": 7,
+                     "CROWNS": 8}
+
+
+def _reward_type_code(rtype):
+    # Aceita a string do Shared ("SKIN") e o numero ja convertido (1).
+    if isinstance(rtype, bool):
+        return 0
+    if isinstance(rtype, int):
+        return rtype
+    code = REWARD_TYPE_CODES.get(str(rtype or "").upper())
+    return 0 if code is None else code
+
+
 def camel_reward(reward):
-    return {"amount": reward["Amount"], "duplicateCurrency": reward["DuplicateCurrency"],
-            "duplicateCurrencyAmount": reward["DuplicateCurrencyAmount"], "nestedRewards": [],
-            "sourceType": "UNKNOWN", "type": reward["Type"], "typeInfo": reward["TypeInfo"],
-            "dropGroup": reward["DropGroup"], "transactionId": reward["TransactionId"],
-            "spinType": reward["SpinType"]}
+    # Espelho camelCase do BackendReward (Type->type como numero do enum,
+    # duplicate/duplicateValue), mais os extras antigos.
+    return {"type": _reward_type_code(reward.get("Type")),
+            "typeInfo": reward.get("TypeInfo"), "source": reward.get("Source"),
+            "amount": int(reward.get("Amount") or 0), "image": reward.get("Image") or "",
+            "duplicate": bool(reward.get("duplicate")),
+            "duplicateValue": int(reward.get("duplicateValue") or 0),
+            "duplicateCurrency": reward.get("DuplicateCurrency"),
+            "duplicateCurrencyAmount": int(reward.get("DuplicateCurrencyAmount") or 0),
+            "nestedRewards": [], "sourceType": "UNKNOWN",
+            "dropGroup": reward.get("DropGroup"), "transactionId": reward.get("TransactionId"),
+            "spinType": reward.get("SpinType")}
 
 
 def latest_spin_time(conn, user_id):
