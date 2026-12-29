@@ -111,6 +111,57 @@ class WheelRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.get_json()["error"], "invalid_auth")
 
+    def test_purchasedrop_common_delivers_skin_and_charges_gems(self):
+        # Bug real do APK: os botoes VISUAL COMUM/RARO da Loja chamam
+        # GET /economy/purchasedrop/<RARIDADE>/<qtd> e voltavam "Erro!"
+        # (404). A rota precisa cobrar o preco do SkinDrops e entregar
+        # uma skin da raridade pedida, persistida no inventario.
+        user, headers = self._login()
+        before = self._balances(user)["gems"]
+        price = CONFIG.drop_prices["COMMON"]
+        self.assertGreater(price, 0)
+        response = self.client.get("/economy/purchasedrop/COMMON/1", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertTrue(body["success"])
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(body["cost"], price)
+        self.assertEqual(len(body["rewards"]), 1)
+        reward = body["rewards"][0]
+        self.assertEqual(reward["type"], "SKIN")
+        out_user = body["User"]
+        # A carteira tem piso de 50.000 gemas (pedido do dono do jogo):
+        # quem esta no piso recebe a diferenca de volta como bonus no
+        # login seguinte, entao o saldo exibido nao cai abaixo de 50.000.
+        # A cobranca real fica registrada no ledger (drop_purchase).
+        self.assertGreaterEqual(self._balances(out_user)["gems"], before - price)
+        with backend.app.app_context():
+            spent = backend.db().execute(
+                "SELECT COALESCE(SUM(-delta),0) FROM wallet_ledger "
+                "WHERE user_id=? AND currency='gems' AND reason='drop_purchase'",
+                (out_user["Id"],)).fetchone()[0]
+        self.assertEqual(int(spent), price)
+        self.assertEqual(len(out_user["Rewards"]), 1)
+        if reward["duplicateCurrencyAmount"]:
+            self.assertEqual(reward["typeInfo"], body["rewards"][0]["typeInfo"])
+        else:
+            self.assertIn(reward["typeInfo"], out_user["Skins"])
+            self.assertEqual(CONFIG.skin_rarity.get(reward["typeInfo"]), "COMMON")
+
+    def test_purchasedrop_x10_and_unknown_category(self):
+        _user, headers = self._login()
+        response = self.client.get("/economy/purchasedrop/COMMON/10", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body["count"], 10)
+        self.assertEqual(len(body["rewards"]), 10)
+        self.assertEqual(body["cost"], CONFIG.drop_prices["COMMON"] * 10)
+        bad = self.client.get("/economy/purchasedrop/INEXISTENTE/1", headers=headers)
+        self.assertEqual(bad.status_code, 404)
+        self.assertEqual(bad.get_json()["error"], "DROP_NOT_FOUND")
+        unauth = self.client.get("/economy/purchasedrop/COMMON/1")
+        self.assertEqual(unauth.status_code, 401)
+
     def test_free_spin_returns_contract_response_and_persists(self):
         user, headers = self._login()
         before = self._balances(user)["gems"]

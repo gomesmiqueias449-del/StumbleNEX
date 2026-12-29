@@ -38,6 +38,10 @@ LOGIN_ROUTE_RULES = frozenset({
     "/economy/purchaseluckyspinwheel",
     "/economy/purchaseluckyspin",
     "/economy/luckyspin",
+    # Botoes VISUAL COMUM/RARO/... da Loja (GET purchasedrop/<raridade>/<qtd>):
+    # sem esta rota o toque voltava "Erro!" (404) no cliente.
+    "/economy/purchasedrop/<string:category>/<int:count>",
+    "/economy/purchasedrop/<string:category>",
     # Lobby/rodada em volta da partida Photon (match.py): o cliente 0.46
     # consulta estas rotas antes/depois da partida. Sem elas, os mapas da
     # lobby nao aparecem (thumbnails/playcount) e a rodada nao fecha.

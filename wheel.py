@@ -5,6 +5,9 @@ Contrato observado no cliente/backends de referencia do mesmo jogo
   POST/GET /economy/purchaseluckyspinwheel  -> giro da roleta (ShopDef.LuckySpinWheel)
   GET      /economy/purchaseluckyspin       -> alias do mesmo giro
   GET      /economy/luckyspin               -> alias do mesmo giro
+  GET      /economy/purchasedrop/<categoria>/<quantidade>
+      -> botoes VISUAL COMUM/RARO/... da Loja (55/90/... gemas por skin,
+         x1 ou x10). Sem esta rota o cliente mostrava "Erro!" (HTTP 404).
 Resposta: {"User": {...Balances, Rewards, LastLuckySpin...}} (PascalCase + camelCase).
 Autenticacao: Authorization como JSON do User (DeviceId/StumbleId/Token),
 Bearer <accessToken ou token legado do /user/login> ou deviceId no corpo.
@@ -88,6 +91,38 @@ class WheelConfig:
                                     .get("DropDefs_v2") or [])}
         self.skin_rarity = {s.get("SkinID"): str(s.get("Rarity") or "").upper()
                             for s in shared.get("Skins_v4") or []}
+        # Skins visiveis por raridade (pool do purchasedrop). Ocultas e
+        # fallback ficam fora; o resto do catalogo e sorteavel.
+        self.skins_by_rarity = {}
+        for s in shared.get("Skins_v4") or []:
+            if s.get("Hidden") or s.get("IsFallback"):
+                continue
+            rarity = str(s.get("Rarity") or "").upper()
+            if rarity == "MYTHICAL":
+                rarity = "MYTHIC"
+            if s.get("SkinID"):
+                self.skins_by_rarity.setdefault(rarity, []).append(str(s["SkinID"]))
+        # Preco por skin de cada categoria, do GeneralSettings.SkinDrops do
+        # Shared. O botao da Loja mostra 55/90/... (preco com desconto da
+        # oferta); sem campo de desconto no Shared, o servidor cobra o
+        # preco da tabela SkinDrops -- nunca um valor vindo do cliente.
+        general = shared.get("GeneralSettings", {})
+        self.drop_prices = {}
+        for row in general.get("SkinDrops") or []:
+            name = str(row.get("Name") or row.get("Rarity") or "").upper()
+            if name == "LEGANDARY":
+                name = "LEGENDARY"
+            try:
+                self.drop_prices[name] = max(0, int(row.get("Cost") or 0))
+            except (TypeError, ValueError):
+                continue
+        self.upgrade_percent = 0.5
+        try:
+            _drops_cfg = shared.get("GeneralSettings", {}).get("DropSettings", {})
+            self.upgrade_percent = float((_drops_cfg.get("SkinUpgradePercent")
+                                          if isinstance(_drops_cfg, dict) else None) or 0.5)
+        except (TypeError, ValueError):
+            pass
         self.emote_rarity = {e.get("ID"): str(e.get("Rarity") or "").upper()
                              for e in shared.get("Emotes_v2") or []}
         drops = shared.get("GeneralSettings", {}).get("DropSettings", {})
@@ -542,13 +577,131 @@ def register(app, backend, shared_path):
                                  spin["spin_type"], bool(replay))
         return Response(json.dumps(body, separators=(",", ":")), mimetype="application/json")
 
+    def _purchase_drop(category, count):
+        """GET /economy/purchasedrop/<categoria>/<quantidade> (botoes da Loja).
+
+        O APK chama com a raridade em maiusculas (COMMON, RARE...) e
+        quantidade 1 ou 10. Cada skin sai do pool visivel daquela
+        raridade, preferindo as que o jogador ainda nao tem; se cair uma
+        repetida, vira dust pela tabela DuplicateSkinRewards. O preco
+        vem da tabela SkinDrops do Shared e e cobrado em gemas.
+        """
+        if not backend.LOGIN_ONLY:
+            return _error("Rotina de compra disponivel apenas no servico Login.", 404, "login_only")
+        config = load_config(shared_path)
+        row, failure = request_identity(backend)
+        if row is None:
+            backend.app.logger.info("purchasedrop rejected category=%s reason=%s", category, failure)
+            return _error("Autenticacao obrigatoria para comprar.", 401, "invalid_auth")
+        rarity = str(category or "").strip().upper()
+        if rarity == "LEGANDARY":
+            rarity = "LEGENDARY"
+        elif rarity == "MYTHICAL":
+            rarity = "MYTHIC"
+        pool = config.skins_by_rarity.get(rarity) or []
+        price_each = config.drop_prices.get(rarity)
+        if not pool or price_each is None:
+            backend.app.logger.info("purchasedrop unknown category=%s", category)
+            return _error("Categoria de drop desconhecida.", 404, "DROP_NOT_FOUND")
+        try:
+            quantity = max(1, min(10, int(count or 1)))
+        except (TypeError, ValueError):
+            return _error("Quantidade invalida.", 400, "INVALID_COUNT")
+        total_cost = price_each * quantity
+        conn = backend.db()
+        tx_id = uuid_like()
+        device_id = row["device_id"] or ""
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            wallet = conn.execute("SELECT amount FROM wallets WHERE user_id=? AND currency='gems'",
+                                  (row["id"],)).fetchone()
+            gems = int(wallet["amount"] or 0) if wallet else 0
+            if gems < total_cost:
+                conn.rollback()
+                return _error("Gemas insuficientes.", 402, "INSUFFICIENT_GEMS")
+            if total_cost:
+                add_currency(conn, row["id"], "gems", -total_cost, "drop_purchase", tx_id)
+            rewards = []
+            for _ in range(quantity):
+                owned_rows = conn.execute(
+                    "SELECT item_id FROM user_items WHERE user_id=? AND item_type='SKIN'",
+                    (row["id"],)).fetchall()
+                owned = {r["item_id"] for r in owned_rows}
+                unowned = [s for s in pool if s not in owned]
+                candidates = unowned or pool
+                skin_id = candidates[secrets.randbelow(len(candidates))]
+                # Upgrade de raridade: como no jogo oficial, skin repetida
+                # pode virar a raridade seguinte (SkinUpgradePercent).
+                if skin_id in owned and config.upgrade_percent > 0 \
+                        and secrets.randbelow(1000000) / 1000000.0 < config.upgrade_percent:
+                    upgraded = _next_rarity(config, rarity)
+                    if upgraded and config.skins_by_rarity.get(upgraded):
+                        up_pool = config.skins_by_rarity[upgraded]
+                        up_owned = {s for s in up_pool if s in owned}
+                        up_candidates = [s for s in up_pool if s not in owned] or up_pool
+                        skin_id = up_candidates[secrets.randbelow(len(up_candidates))]
+                        rarity = upgraded
+                dup_currency, dup_amount = None, 0
+                if skin_id in owned:
+                    dup_currency, dup_amount = config.duplicate_value("SKIN", skin_id)
+                    add_currency(conn, row["id"], dup_currency, dup_amount, "drop_duplicate", tx_id)
+                else:
+                    conn.execute("INSERT OR IGNORE INTO user_items(user_id,item_type,item_id,source,acquired_at) "
+                                 "VALUES (?,?,?,?,?)",
+                                 (row["id"], "SKIN", skin_id, "drop_purchase", now_iso()))
+                rewards.append({
+                    "Amount": 1,
+                    "DuplicateCurrency": dup_currency,
+                    "DuplicateCurrencyAmount": int(dup_amount or 0),
+                    "NestedRewards": [],
+                    "Type": "SKIN",
+                    "TypeInfo": skin_id,
+                    "DropGroup": rarity.lower(),
+                    "TransactionId": tx_id,
+                    "SpinType": "PurchaseDrop",
+                })
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001
+            conn.rollback()
+            backend.app.logger.error("purchasedrop failed user=%s error=%s", row["id"], type(exc).__name__,
+                                     exc_info=True)
+            return _error("Falha ao processar a compra.", 500, "INTERNAL_SERVER_ERROR")
+        backend.app.logger.info("purchasedrop ok user=%s category=%s count=%s cost=%s tx=%s",
+                                row["id"], rarity, quantity, total_cost, tx_id)
+        user = backend.legacy_user(row, device_id, rewards=rewards)
+        body = {"success": True, "transactionId": tx_id, "TransactionId": tx_id,
+                "category": rarity, "count": quantity, "cost": total_cost,
+                "reward": camel_reward(rewards[0]), "rewards": [camel_reward(r) for r in rewards],
+                "User": user}
+        return Response(json.dumps(body, separators=(",", ":")), mimetype="application/json")
+
     for rule in ("/economy/purchaseluckyspinwheel", "/economy/purchaseluckyspin", "/economy/luckyspin"):
         app.add_url_rule(rule, endpoint=f"wheel_spin_{rule.rsplit('/', 1)[-1]}", view_func=_spin,
                          methods=["GET", "POST"])
+    app.add_url_rule("/economy/purchasedrop/<string:category>/<int:count>",
+                     endpoint="wheel_purchasedrop", view_func=_purchase_drop,
+                     methods=["GET", "POST"])
+    app.add_url_rule("/economy/purchasedrop/<string:category>",
+                     endpoint="wheel_purchasedrop_one", view_func=_purchase_drop,
+                     methods=["GET", "POST"], defaults={"count": 1})
 
 
 def uuid_like():
     return "ws_" + secrets.token_hex(12)
+
+
+RARITY_ORDER = ("COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "SPECIAL")
+
+
+def _next_rarity(config, rarity):
+    rarity = str(rarity or "").upper()
+    if rarity not in RARITY_ORDER:
+        return None
+    idx = RARITY_ORDER.index(rarity)
+    for nxt in RARITY_ORDER[idx + 1:]:
+        if config.skins_by_rarity.get(nxt):
+            return nxt
+    return None
 
 
 def pick_reward(pool):
