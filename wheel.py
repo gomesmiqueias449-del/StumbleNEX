@@ -46,6 +46,17 @@ DEFAULT_INVENTORY = {
 }
 
 
+SPECIAL_SKIN_MAX_VERSION = (0, 46, 0)
+
+
+def _version_tuple(value):
+    parts = re.findall(r"\d+", str(value or ""))
+    if not parts:
+        return None
+    numbers = [int(part) for part in parts[:3]]
+    return tuple(numbers + [0] * (3 - len(numbers)))
+
+
 def now_iso(dt=None):
     dt = dt or datetime.now(timezone.utc)
     return dt.isoformat().replace("+00:00", "Z")
@@ -94,6 +105,7 @@ class WheelConfig:
         # Skins visiveis por raridade (pool do purchasedrop). Ocultas e
         # fallback ficam fora; o resto do catalogo e sorteavel.
         self.skins_by_rarity = {}
+        self.special_skins_v046 = []
         for s in shared.get("Skins_v4") or []:
             if s.get("Hidden") or s.get("IsFallback"):
                 continue
@@ -102,6 +114,9 @@ class WheelConfig:
                 rarity = "MYTHIC"
             if s.get("SkinID"):
                 self.skins_by_rarity.setdefault(rarity, []).append(str(s["SkinID"]))
+                version = _version_tuple(s.get("Version"))
+                if rarity == "SPECIAL" and version is not None and version <= SPECIAL_SKIN_MAX_VERSION:
+                    self.special_skins_v046.append(str(s["SkinID"]))
         # Preco por skin de cada categoria, do GeneralSettings.SkinDrops do
         # Shared. O botao da Loja mostra 55/90/... (preco com desconto da
         # oferta); sem campo de desconto no Shared, o servidor cobra o
@@ -126,6 +141,8 @@ class WheelConfig:
         self.emote_rarity = {e.get("ID"): str(e.get("Rarity") or "").upper()
                              for e in shared.get("Emotes_v2") or []}
         drops = shared.get("GeneralSettings", {}).get("DropSettings", {})
+        self.store_purchases = {str(p.get("ID") or "").upper(): p
+                                for p in drops.get("Purchases") or [] if p.get("ID")}
         self.dup_skin = drops.get("DuplicateSkinRewards") or []
         self.dup_other = drops.get("DuplicateNonCosmeticRewards") or []
         self.currencies = set()
@@ -216,6 +233,30 @@ class WheelConfig:
                 if str(row.get("Kind", "")).lower() == "emote" and str(row.get("Rarity", "")).upper() == rarity:
                     return str(row.get("Currency") or "dust"), int(row.get("Value") or 0)
         return "dust", 1
+
+    def store_drop_pool(self, category):
+        """Retorna grupo visual e pool real do drop configurado para a loja."""
+        category = str(category or "").upper()
+        purchase = self.store_purchases.get(category) or {}
+        groups = purchase.get("Drops") or []
+        if not groups:
+            return category.lower(), self.skins_by_rarity.get(category) or []
+        group = str(secrets.choice(groups))
+        drop_def = self.drop_defs.get(group)
+        rewards = (drop_def or {}).get("rewards") or []
+        if not rewards:
+            return group, []
+        reward = rewards[0]
+        if str(reward.get("type") or "").upper() != "SKIN":
+            return group, []
+        type_info = str(reward.get("typeInfo") or "")
+        target_rarity = type_info.upper()
+        if target_rarity == "SPECIAL":
+            return group, list(self.special_skins_v046)
+        pool = self.skins_by_rarity.get(target_rarity) or []
+        if not pool and type_info in self.skin_rarity:
+            pool = [type_info]
+        return group, list(pool)
 
 
 _CONFIG_CACHE = {"mtime": None, "config": None}
@@ -580,11 +621,11 @@ def register(app, backend, shared_path):
     def _purchase_drop(category, count):
         """GET /economy/purchasedrop/<categoria>/<quantidade> (botoes da Loja).
 
-        O APK chama com a raridade em maiusculas (COMMON, RARE...) e
-        quantidade 1 ou 10. Cada skin sai do pool visivel daquela
-        raridade, preferindo as que o jogador ainda nao tem; se cair uma
-        repetida, vira dust pela tabela DuplicateSkinRewards. O preco
-        vem da tabela SkinDrops do Shared e e cobrado em gemas.
+        O preco vem da tabela SkinDrops e e cobrado em gemas. Na categoria
+        EPIC, cada resultado respeita GeneralSettings.DropSettings.Purchases:
+        88% EPIC, 11% LEGENDARY e 1% SPECIAL no Shared atual. A categoria
+        SPECIAL usa apenas skins com assets compativeis com o APK 0.46.
+        Duplicadas viram dust conforme DuplicateSkinRewards.
         """
         if not backend.LOGIN_ONLY:
             return _error("Rotina de compra disponivel apenas no servico Login.", 404, "login_only")
@@ -623,24 +664,31 @@ def register(app, backend, shared_path):
                 add_currency(conn, row["id"], "gems", -total_cost, "drop_purchase", tx_id)
             rewards = []
             for _ in range(quantity):
+                drop_group, reward_pool = (config.store_drop_pool(rarity) if rarity == "EPIC"
+                                           else (rarity.lower(), pool))
+                if not reward_pool:
+                    conn.rollback()
+                    return _error("Tabela de premios da loja sem recompensas validas.", 503,
+                                  "DROP_NOT_CONFIGURED")
                 owned_rows = conn.execute(
                     "SELECT item_id FROM user_items WHERE user_id=? AND item_type='SKIN'",
                     (row["id"],)).fetchall()
                 owned = {r["item_id"] for r in owned_rows}
-                unowned = [s for s in pool if s not in owned]
-                candidates = unowned or pool
+                unowned = [s for s in reward_pool if s not in owned]
+                candidates = unowned or reward_pool
                 skin_id = candidates[secrets.randbelow(len(candidates))]
+                reward_rarity = config.skin_rarity.get(skin_id, rarity)
                 # Upgrade de raridade: como no jogo oficial, skin repetida
                 # pode virar a raridade seguinte (SkinUpgradePercent).
                 if skin_id in owned and config.upgrade_percent > 0 \
                         and secrets.randbelow(1000000) / 1000000.0 < config.upgrade_percent:
-                    upgraded = _next_rarity(config, rarity)
+                    upgraded = _next_rarity(config, reward_rarity)
                     if upgraded and config.skins_by_rarity.get(upgraded):
                         up_pool = config.skins_by_rarity[upgraded]
-                        up_owned = {s for s in up_pool if s in owned}
                         up_candidates = [s for s in up_pool if s not in owned] or up_pool
                         skin_id = up_candidates[secrets.randbelow(len(up_candidates))]
-                        rarity = upgraded
+                        reward_rarity = upgraded
+                        drop_group = upgraded.lower()
                 dup_currency, dup_amount = None, 0
                 if skin_id in owned:
                     dup_currency, dup_amount = config.duplicate_value("SKIN", skin_id)
@@ -654,7 +702,7 @@ def register(app, backend, shared_path):
                     # extras mantidos para compatibilidade.
                     "Type": 1,
                     "TypeInfo": skin_id,
-                    "Source": rarity.lower(),
+                    "Source": drop_group,
                     "Amount": 1,
                     "Image": "",
                     "duplicate": int(dup_amount or 0) > 0,
@@ -663,7 +711,7 @@ def register(app, backend, shared_path):
                     "DuplicateCurrency": dup_currency,
                     "DuplicateCurrencyAmount": int(dup_amount or 0),
                     "NestedRewards": [],
-                    "DropGroup": rarity.lower(),
+                    "DropGroup": drop_group,
                     "TransactionId": tx_id,
                     "SpinType": "PurchaseDrop",
                 })
