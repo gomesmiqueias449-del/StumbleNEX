@@ -14,8 +14,9 @@ class SharedConfigSplitTests(unittest.TestCase):
         self.assertEqual([e["Id"] for e in BASE["GameEvents"]], ["EventoTesteSA"])
         self.assertEqual(len(BASE["GameEvents"][0]["EventRounds"]), 1)
 
-    def test_both_configs_use_android_046_photon_app_id(self):
-        expected = "73ce7592-a817-42ff-8e4a-660418a96536"
+    def test_both_configs_use_the_game_photon_app_id(self):
+        # Photon AppId fornecido pelo usuário para o APK Stumble Past 0.46.
+        expected = "38243ef8-cd92-46b6-b3d1-e27a6a34959b"
         for config in (BASE, LOGIN):
             self.assertEqual(config["PhotonSettings"]["PhotonAppIdMappers"][0]["AppId"], expected)
 
