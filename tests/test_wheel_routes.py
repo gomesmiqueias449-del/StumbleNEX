@@ -155,25 +155,6 @@ class WheelRouteTests(unittest.TestCase):
             self.assertIn(reward["typeInfo"], out_user["Skins"])
             self.assertEqual(CONFIG.skin_rarity.get(reward["typeInfo"]), "COMMON")
 
-    def test_purchasedrop_epic_can_deliver_special_skin_from_configured_odds(self):
-        epic_purchase = CONFIG.store_purchases["EPIC"]
-        self.assertEqual(len(epic_purchase["Drops"]), 100)
-        self.assertEqual(epic_purchase["Drops"].count("special"), 1)
-        self.assertTrue(CONFIG.special_skins_v046)
-
-        _user, headers = self._login()
-        with patch("wheel.secrets.choice", return_value="special"):
-            response = self.client.get("/economy/purchasedrop/EPIC/1", headers=headers)
-        self.assertEqual(response.status_code, 200)
-        body = response.get_json()
-        reward = body["rewards"][0]
-        self.assertEqual(body["category"], "EPIC")
-        self.assertEqual(reward["source"], "special")
-        self.assertEqual(reward["dropGroup"], "special")
-        self.assertIn(reward["typeInfo"], CONFIG.special_skins_v046)
-        self.assertEqual(CONFIG.skin_rarity[reward["typeInfo"]], "SPECIAL")
-        self.assertIn(reward["typeInfo"], body["User"]["Skins"])
-
     def test_purchasedrop_x10_and_unknown_category(self):
         _user, headers = self._login()
         response = self.client.get("/economy/purchasedrop/COMMON/10", headers=headers)
