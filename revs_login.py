@@ -4,7 +4,7 @@ The existing Render host is intentionally retained so the unchanged client URL
 continues to work. Routes are reused from app.py to preserve the established
 wire contract, while the public surface is explicitly allow-listed here.
 """
-from flask import Flask, g, jsonify
+from flask import Flask, g, jsonify, Response, request
 
 LOGIN_ROUTE_RULES = frozenset({
     "/hash",
@@ -112,6 +112,15 @@ def create_revs_app(source_app):
     """Build a Revs-only app by reusing vetted login handlers from app.py."""
     revs = Flask("Revs", static_folder=None)
     proxy_handler = getattr(__import__("app"), "proxy_tournament_request")
+    maintenance_check = getattr(__import__("app"), "_maintenance_enabled")
+
+    @revs.before_request
+    def maintenance_gate():
+        if request.path in ("/", "/health", "/internal/maintenance-state"):
+            return None
+        if maintenance_check():
+            return Response("MAINTENANCE", status=200, mimetype="text/plain")
+        return None
 
     # Diagnostico de chamadas do cliente (/debug/requests): registrado no app
     # Revs tambem, porque ele e uma instancia Flask propria.

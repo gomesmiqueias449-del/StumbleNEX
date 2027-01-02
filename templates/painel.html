@@ -19,6 +19,12 @@
     <p class="hint">Este painel publica e administra torneios na mesma Backbone usada pelo jogo.</p>
   </section>
   <section class="card">
+    <h2>Manutenção do jogo</h2>
+    <strong id="maintenance-status">Verificando estado…</strong>
+    <p class="hint">Quando ativada, o jogo recebe o sinal de manutenção e as APIs da partida são bloqueadas. O painel continua acessível.</p>
+    <button id="maintenance-toggle" class="danger" type="button" onclick="toggleMaintenance()" disabled>Carregando…</button>
+  </section>
+  <section class="card">
     <h2>Criar torneio clássico</h2>
     <form id="create-form" class="create">
       <label>Nome do torneio<input id="name" maxlength="80" value="Torneio Clássico" required></label>
@@ -57,6 +63,13 @@ async function api(path, options={}) {
   if (!response.ok) throw new Error(data.errorMessage || data.error || `Falha HTTP ${response.status}`);
   return data;
 }
+function renderMaintenance(enabled) {
+  const status=$('maintenance-status'), button=$('maintenance-toggle');
+  status.textContent=enabled?'ATIVA — o acesso ao jogo está bloqueado':'Desativada — o jogo está liberado';
+  button.textContent=enabled?'Desativar manutenção':'Ativar manutenção';
+  button.className=enabled?'secondary':'danger';
+  button.disabled=false;
+}
 function localNow() { const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); $('startAt').value=d.toISOString().slice(0,16); }
 function idOf(t) { return Number(t.id ?? t.Id ?? t.ID); }
 function nameOf(t) { return t.name ?? t.Name ?? 'Torneio'; }
@@ -65,10 +78,11 @@ function regionOf(t) { const d=t.data||t.tournamentData||{}; const s=d.setting||
 function gemsOf(t) { const d=t.data||t.tournamentData||{}; const p=d.prizeSetting||d.PrizeSetting||{}; const rewards=p.reward||p.Reward||[]; const items=(rewards[0]||{}).items||[]; const g=items.find(x=>String(x.typeInfo||x.TypeInfo||'').toLowerCase()==='gems'); return g?(g.max??g.Max??0):0; }
 function dateOf(t) { return t.time || t.Time || t.startAt || '—'; }
 async function load() {
-  const [stats, maps, regions, list] = await Promise.all([
-    api('/admin/api/stats'), api('/admin/api/maps'), api("/admin/api/regions"), api('/admin/api/tournaments')
+  const [stats, maps, regions, list, maintenance] = await Promise.all([
+    api('/admin/api/stats'), api('/admin/api/maps'), api("/admin/api/regions"), api('/admin/api/tournaments'), api('/admin/api/maintenance')
   ]);
   $('stats').textContent=`${stats.users} usuários · ${stats.tournaments} torneios · ${stats.maps} mapas · ${stats.signups} inscritos`;
+  renderMaintenance(Boolean(maintenance.enabled));
   $('map-count').textContent=`${maps.total ?? (maps.maps||[]).length} mapas`;
   $('maps').innerHTML=(maps.maps||[]).map(x=>`<span class="badge">${esc(x)}</span>`).join('');
   const select=$('region');
@@ -80,6 +94,16 @@ async function load() {
     const button=status===5?'<button class="secondary" onclick="setStatus('+id+',4)">Cancelar</button>':'<button class="secondary" onclick="setStatus('+id+',5)">Ativar</button>';
     return `<tr><td>${esc(id)}</td><td>${esc(nameOf(t))}</td><td><span class="badge">${esc(statusOf(t))}</span></td><td>${esc(regionOf(t))}</td><td>${esc(dateOf(t))}</td><td>${esc(gemsOf(t))}</td><td>${esc(t.currentInvites??t.CurrentInvites??0)}</td><td><div class="actions">${button}<button class="danger" onclick="deleteTournament(${id})">Excluir</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="8">Nenhum torneio cadastrado.</td></tr>';
+}
+async function toggleMaintenance() {
+  const button=$('maintenance-toggle'), enable=button.textContent==='Ativar manutenção';
+  if(enable&&!confirm('Ativar a manutenção agora? O jogo ficará bloqueado para todos.')) return;
+  button.disabled=true;
+  try {
+    const state=await api('/admin/api/maintenance',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:enable})});
+    renderMaintenance(Boolean(state.enabled));
+    showNotice(state.enabled?'Manutenção ativada. O acesso ao jogo está bloqueado.':'Manutenção desativada. O acesso ao jogo foi liberado.');
+  } catch(e) { button.disabled=false; showNotice(e.message,true); }
 }
 async function setStatus(id,status) {
   try { await api(`/admin/api/tournaments/${id}/status`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})}); showNotice('Status do torneio atualizado.'); await load(); }

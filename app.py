@@ -173,11 +173,45 @@ def init_db():
     CREATE TABLE IF NOT EXISTS game_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT,
       tournament_id INTEGER, match_id INTEGER, user_id INTEGER, level_id TEXT,
       result TEXT, created_at TEXT);
+    CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     """)
     # Migracao idempotente da roleta (carteira, itens, estado e giros).
     wheel.create_tables(c)
     match.create_tables(c)
     c.commit(); c.close()
+
+def _local_maintenance_enabled():
+    row = db().execute(
+        "SELECT value FROM app_settings WHERE key='maintenance_mode'").fetchone()
+    return bool(row and row["value"] == "1")
+
+def _set_local_maintenance_enabled(enabled):
+    db().execute(
+        "INSERT OR REPLACE INTO app_settings(key,value) VALUES('maintenance_mode',?)",
+        ("1" if enabled else "0",))
+    db().commit()
+
+_maintenance_remote_cache = {"checked_at": 0.0, "enabled": False}
+
+def _maintenance_enabled():
+    if not LOGIN_ONLY:
+        return _local_maintenance_enabled()
+    now = time.monotonic()
+    if now - _maintenance_remote_cache["checked_at"] < 1.0:
+        return _maintenance_remote_cache["enabled"]
+    enabled = True  # falha fechada: sem o controlador, o jogo não entra
+    try:
+        outgoing = UrlRequest(
+            BACKBONE_URL + "/internal/maintenance-state",
+            headers={"Accept": "application/json"}, method="GET")
+        with urlopen(outgoing, timeout=2.0) as upstream:
+            state = json.loads(upstream.read().decode("utf-8"))
+        enabled = bool(state.get("enabled"))
+    except Exception as exc:
+        app.logger.warning("maintenance controller unavailable; failing closed: %s", exc)
+    _maintenance_remote_cache["checked_at"] = now
+    _maintenance_remote_cache["enabled"] = enabled
+    return enabled
 
 # ---------------------------------------------------------------- utils
 def now_iso(dt=None):
@@ -1250,6 +1284,12 @@ def proxy_tournament_request():
 
 @app.before_request
 def _login_only_guard():
+    path = request.path
+    exempt = path in ("/health", "/internal/maintenance-state") or path.startswith("/static/")
+    if not LOGIN_ONLY and (path.startswith("/painel") or path.startswith("/admin/")):
+        exempt = True
+    if not exempt and _maintenance_enabled():
+        return Response("MAINTENANCE", status=200, mimetype="text/plain")
     if LOGIN_ONLY and request.path.startswith(_BACKBONE_PREFIXES):
         if not app.testing and request.path.startswith(("/api/v1/tournament", "/api/v2/tournament", "/api/v1/gameSession")):
             return proxy_tournament_request()
@@ -1709,6 +1749,25 @@ def classic_data(name="Torneio Clássico", maps=None, start_in_hours=1, rounds=5
         "image": image_url, "icon": image_url, "imageUrl": image_url, "iconUrl": image_url,
         "isInvitationOnly": False,
     }
+
+@app.route("/internal/maintenance-state", methods=["GET"])
+def internal_maintenance_state():
+    if LOGIN_ONLY:
+        return jsonify({"error": "login_only"}), 404
+    return jsonify({"enabled": _local_maintenance_enabled()})
+
+@app.route("/admin/api/maintenance", methods=["GET", "POST"])
+def admin_maintenance():
+    if LOGIN_ONLY:
+        return jsonify({"error": "login_only"}), 404
+    e = require_admin()
+    if e: return e
+    if request.method == "POST":
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+            return jsonify({"errorMessage": "Informe enabled como true ou false."}), 400
+        _set_local_maintenance_enabled(data["enabled"])
+    return jsonify({"enabled": _local_maintenance_enabled()})
 
 @app.route("/admin/api/tournaments", methods=["GET"])
 def admin_list():
